@@ -204,7 +204,9 @@ static __global__ void quantize_q8_1(
         return;
     }
 
-    y[ib].ds = make_half2(d, d * sum);
+    // clamp ds.y (= d*sum, #31247 semantics) to fp16 range to avoid overflow
+    // when used in Q4_1/Q5_1 dot products (#21652, adapted to the merged form)
+    y[ib].ds = make_half2(d, fminf(65504.0f, fmaxf(-65504.0f, d * sum)));
 }
 
 __device__ __forceinline__ uint8_t compute_e8m0_scale(float amax) {
@@ -644,6 +646,7 @@ static __global__ void quantize_mmq_q8_1(
     q.w = roundf(xi.w*d_inv);
     const float d = 1.0f / d_inv;
 
+<<<<<<< HEAD
     float sum = 0.0f;
     if (ds_layout != MMQ_Q8_1_DS_LAYOUT_D4) {
         int sum_q = int(q.x) + int(q.y) + int(q.z) + int(q.w);
@@ -689,6 +692,11 @@ template <typename F>
 static void quantize_launch_typed(const void * x, const ggml_type type_src1, const F & launch) {
     if (type_src1 == GGML_TYPE_BF16) {
         launch((const nv_bfloat16 *) x);
+=======
+    if (ds_layout == MMQ_Q8_1_DS_LAYOUT_DS4) {
+        // clamp sum to fp16 range to avoid overflow when used in Q4_1/Q5_1 dot products
+        y[ib].ds4[iqs/32] = make_half2(d, fminf(65504.0f, fmaxf(-65504.0f, sum)));
+>>>>>>> 48f1d71a5 (Add CUDA overflow protection)
     } else {
         GGML_ASSERT(type_src1 == GGML_TYPE_F32);
         launch((const float *) x);
