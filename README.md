@@ -101,3 +101,79 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
 - [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
 - [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
+
+# fleet-opt-20261211 — combined fleet performance branch
+
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master `882b18948`
+> (pinned 2026-12-11) plus cherry-picked commits covering the current
+> SYCL / CUDA / Metal performance work, built and gated as one tree. This is
+> the branch production serving runs.
+
+## Carry manifest (11 PRs)
+
+Kept from fleet-opt-20261127 (rebased onto the 2026-12-11 master):
+
+| PR | What it brings |
+| --- | --- |
+| #31748 | SYCL: large-register-file flash_attn_tile |
+| #32486 | SYCL: env-gated F16-KV decode arm + re-tiled (KG=4) Q8_0 decode arm for fattn-dpas on Xe2 |
+| #32961 | SYCL: MMQ re-enabled for Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, with the q8_1 scratch padding zeroed (fixes the bug that got MMQ disabled) |
+| #33131 | SYCL: fixed dp4a/XMX MMQ kernels, K-quant (Q2_K–Q6_K) MMQ enablement, reordered-weight MMQ whitelist + GGML_SYCL_FORCE_MMQ runtime env (fixup keeps #32961's AMPERE linear-type tiles; XE-name tile dispatch is K-quant-only) |
+| #33154 | SYCL: ESIMD DMMV for reordered IQ3_S single-column decode (+12% tg128 on Qwen3.8-27B Q3_K_P) |
+| #31993 | SYCL: oneDNN reads reordered Q4_0 as u4 — removes the per-call weight-to-f16 walk (env GGML_SYCL_Q4_0_U4_GEMM to revert; fixup uses GGML_PREC_UNDEFINED, the alias upstream removed) |
+| #31641 | CUDA: FA MMA ncols2 picked with the least head padding for large batches — REBASED onto master's `get_ncols2` helper: the picker now lives in the helper (NVIDIA, Q>=32 rows, gqa>4, no n_kv_max sparse hint), master's switch + sparse-preference dispatch kept; test matrix keeps master's MLA low-ratio cases and adds the PR's GQA-ratio 5/6 cases |
+| #31802 | CUDA: fused q8_0/q4_0/f8_e4m3 KV dequant inside the MMA flash-attention kernels (fleet squash of the PR net diff, includes the constant-V-load change for unpadded head dims; the `use_cp_async` definition is kept on its own line — a glued-behind-comment form broke nvcc 13.2 in the 2026-12-04 side-build); vec gather_rows dropped in favor of master's merged use_kv_rows (#32520) |
+| #25453 | Metal: extend small-batch mat-vec dispatch to 16 rows — rebased onto master's r1ptg machinery (#33034): ne11 9–16 map to r1ptg 3/4/5 |
+
+Fleet patch on top: lightning-indexer query-tile rewrite (+4.7% pp131k on the
+2026-11-10 fleet branch, PPL parity +0.03%, deployed in production since
+2026-11-11) — applied cleanly against master's lightning-indexer.cpp.
+
+New this cycle (PRs opened 2026-12-01..12-11, screened and picked):
+
+| PR | What it brings |
+| --- | --- |
+| #34391 | SYCL: BF16 kernel path for CONV_2D_DW + supports_op that only claims layouts the kernel handles — unblocks the ggml-org Qwen4-35B-A3B GGUF (blk.1.ple_conv1d.weight is BF16) and the #34164 test cases |
+| #34417 | SYCL: batched BF16 mul_mat runs on an F16 copy through the strided-batched GEMM instead of one library GEMM per batch (same element size, strides carry over) |
+| #34401 | SYCL: port of CUDA's Inkling 2 fusions (#33060) incl. the short-conv state-cell read (#33504) and loop-controller in-place write (#34098) follow-ups — retirement path for the inkling-2 side-build |
+| #34392 | CUDA: one warp per row for BF16 mat-vecs with short rows (64 < K <= 512), lane-0 replays the cross-warp reduction so results stay bitwise equal |
+| #34386 | CUDA: tile the ssm_conv_state fusion along tokens for prompt batches — drops a transposed CONCAT copy for GDN conv-state models (Qwen3.5/Qwen3-Next/Qwen4/GLM5-Next class); follow-up to merged #33868 |
+| #34347 | Metal: fix premature half-precision rounding in the Q4_K dequantizer (high-nibble path) |
+
+## Dropped from fleet-opt-20261127 (this rebase)
+
+- #32944 (SYCL GDN replay): merged upstream as `e89795bf7`.
+- #33064 (CUDA dp4a MMQ hint for CUDA 13): merged upstream 2026-11-28.
+- #31850 (upload expert copies on a separate stream): superseded by
+  upstream's `llama_moe_cache` — device-resident expert cache with queued
+  direct-I/O uploads and pipelined flush (#33963, #34038, #34226), plus a
+  cpu_share option. The whole fleet chain is dropped (upload-stream test
+  commits, the HIP/MUSA cudaEventQuery mapping, the GGML_MOE_TRACE counter).
+- #30728 (Metal GQA fa_vec bundle): superseded by master's fa_vec rework —
+  per-simdgroup query-head bundling (sgitg scratch layout), nqptg
+  multi-token decode, per-type KV (kv_type) all live upstream now, and
+  #33034 reworked the short mat-vec lanes. Fleet's 4 commits dropped.
+- fixup(fattn) ncols2 type_K/type_V: redundant — master's dispatch carries
+  the template args everywhere.
+
+The base now also carries, free with the rebase: #33626 (qwen4 — retires the
+qwen4-35b side-build), #33214 (SYCL batched f16 mul_mat broadcast fix),
+#33187 (CUDA one-thread-per-row softmax/sum_rows), #32728+#32730 (SYCL XMX
+enablement 1/4+2/4), #33385 (weight scales in MUL_MAT/MUL_MAT_ID), #33868
+(CUDA GDN conv-state/prologue fusion), #34164 (conv_2d_dw_direct, qwen4exp
+PLE), #33034 (Metal short mat-vec lanes), #34384 (OpenCL backend split).
+
+## Screened out this cycle (not carried)
+
+- #34373 (SYCL 2020 deprecation cleanup): churn without a measured fleet
+  benefit.
+- #34435 (PVC per-tile memory reporting): PVC-only; the fleet SYCL part is
+  B70/Xe2.
+- #34389 (CUDA prompt-graph capture for multi-GPU receive): fleet hosts are
+  single-GPU.
+- #34406 (LEAKY_RELU BF16), #34367 (conv_2d_dw BF16 CUDA), #34348 (MMVF F32
+  few rows): niche ops, no fleet model hits them.
+- #34354 (ggml-hip LLVM 21 segfault): no HIP fleet.
+- #34426 (Metal tiled transposed copies): perf-only, and the megamac A/B
+  debt from the 20261127 Metal carries is still open — revisit after that
+  measurement.
