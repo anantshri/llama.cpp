@@ -4176,14 +4176,17 @@ static void ggml_sycl_op_mul_mat(ggml_backend_sycl_context & ctx, const ggml_ten
                                                              /*num_src=*/2, " : converting src1 to Q8_1");
                         try {
 
+
                             // quantize leaves the padded tail unwritten, clear it so pooled reuse is safe
                             if (src1_padded_col_size != ne10) {
                                 SYCL_CHECK(CHECK_TRY_ERROR(stream->memset(
                                     src1_ddq_i, 0, src1_ncols * src1_padded_col_size * q8_1_ts / q8_1_bs)));
                             }
 
-                            quantize_row_q8_1_sycl<quantize_q8_1>(src1_ddf_i, src1_ddq_i, ne10, src1_ncols,
-                                                                  src1_padded_col_size, stream);
+                            // pass the enclosing quantize_f through: with reordered weights the MMVQ kernel
+                            // reads the quantize_and_reorder_q8_1_soa layout, not plain q8_1 (#34070)
+                            quantize_row_q8_1_sycl<quantize_f>(src1_ddf_i, src1_ddq_i, ne10, src1_ncols,
+                                                               src1_padded_col_size, stream)
                         } catch (const sycl::exception & exc) {
                             std::cerr << "Quantize_row_q8_1_sycl error" << exc.what()
                                       << "Exception caught at file:" << __FILE__ << ", line:" << __LINE__ << std::endl;
