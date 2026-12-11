@@ -44,6 +44,7 @@ struct llama_file {
     // drop the page cache copy of a byte range that was read with buffered I/O
     // does nothing with direct I/O, and on systems other than Linux
     void drop_cache(size_t offset, size_t len) const;
+    static bool try_direct_io(const llama_files & files);
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;

@@ -1920,12 +1920,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
-    const char * load_mode_name = params.load_mode == LLAMA_LOAD_MODE_AUTO
-        ? llama_load_mode_name(ml.use_mmap ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE)
-        : llama_load_mode_name(params.load_mode);
-
-    LLAMA_LOG_INFO("%s: loading model tensors, this can take a while... (load_mode = %s)\n",
-        __func__, load_mode_name);
+    LLAMA_LOG_INFO("%s: loading model tensors, this can take a while...\n", __func__);
 
     // build a list of buffer types for the CPU and GPU devices
     pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts, params.no_host);
@@ -2072,6 +2067,25 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         prefetch = !has_host_exps && (total == 0 || ml.n_bytes - ml.lazy.n_bytes() <= total);
     }
     ml.init_mappings(prefetch, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+    if (params.load_mode == LLAMA_LOAD_MODE_AUTO && ml.use_mmap && split_across_rpc_servers && n_gpu_layers > n_layer_all &&
+            !has_tensor_overrides() && !ml.lazy.any() && !ml.no_alloc) {
+        size_t free, total;
+        ggml_backend_dev_memory(cpu_dev, &free, &total);
+        // Read oversized RPC weights directly into staging memory instead of faulting them in during upload.
+        if (total > 0 && ml.n_bytes > total && llama_file::try_direct_io(ml.files)) {
+            ml.use_mmap = false;
+            ml.use_direct_io = true;
+            LLAMA_LOG_INFO("%s: using direct I/O for oversized RPC tensor split\n", __func__);
+        }
+    }
+
+    llama_load_mode mode = params.load_mode;
+    if (mode == LLAMA_LOAD_MODE_AUTO) {
+        mode = ml.use_mmap ? LLAMA_LOAD_MODE_MMAP : ml.use_direct_io ? LLAMA_LOAD_MODE_DIRECT_IO : LLAMA_LOAD_MODE_NONE;
+    }
+    LLAMA_LOG_INFO("%s: load_mode = %s\n", __func__, llama_load_mode_name(mode));
+
+    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 
     // create the backend buffers
