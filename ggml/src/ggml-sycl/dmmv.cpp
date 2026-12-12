@@ -1868,7 +1868,13 @@ static void dequantize_mul_mat_vec_glu_reorder_esimd(const void * vx, const void
 template <typename P> struct esimd_moe_route_policy {
     P   inner;
     int per;
+    // [fleet fixup] total 1-D grid size (n_tokens * n_experts_used * per): the dense kernel's
+    // staged loop bounds on ngroups, and each work-group here must run exactly once with its raw
+    // group index (the route is derived as g % per). Without it the loop bound is the dense
+    // count and every work-group past the first route silently exits.
+    int total_groups;
 
+    ESIMD_INLINE int  ngroups(int) const { return total_groups; }
     ESIMD_INLINE const void * w_a() const { return inner.w_a(); }
     ESIMD_INLINE const void * w_b() const { return inner.w_b(); }
 
@@ -1925,11 +1931,11 @@ static void moe_reorder_esimd_launch(const void * vx_a, const void * vx_up, cons
                 if constexpr (GLU) {
                     const char * wu = (const char *) vx_up + (size_t) i02 * expert_weight_stride;
                     dequantize_mul_mat_vec_reorder_esimd<T>(
-                        esimd_moe_route_policy<esimd_dmmv_glu_policy>{ { wa, wu, dst, glu_op }, per },
+                        esimd_moe_route_policy<esimd_dmmv_glu_policy>{ { wa, wu, dst, glu_op }, per, (int) groups },
                         y, ncols, nrows, lmem, it);
                 } else {
                     dequantize_mul_mat_vec_reorder_esimd<T>(
-                        esimd_moe_route_policy<esimd_dmmv_row_pair_policy>{ { wa, dst }, per },
+                        esimd_moe_route_policy<esimd_dmmv_row_pair_policy>{ { wa, dst }, per, (int) groups },
                         y, ncols, nrows, lmem, it);
                 }
             });
