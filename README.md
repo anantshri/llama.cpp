@@ -109,7 +109,7 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 > SYCL / CUDA / Metal performance work, built and gated as one tree. This is
 > the branch production serving runs.
 
-## Carry manifest (11 PRs)
+## Carry manifest (15 PRs)
 
 Kept from fleet-opt-20261127 (rebased onto the 2026-12-11 master):
 
@@ -124,6 +124,11 @@ Kept from fleet-opt-20261127 (rebased onto the 2026-12-11 master):
 | #31641 | CUDA: FA MMA ncols2 picked with the least head padding for large batches — REBASED onto master's `get_ncols2` helper: the picker now lives in the helper (NVIDIA, Q>=32 rows, gqa>4, no n_kv_max sparse hint), master's switch + sparse-preference dispatch kept; test matrix keeps master's MLA low-ratio cases and adds the PR's GQA-ratio 5/6 cases |
 | #31802 | CUDA: fused q8_0/q4_0/f8_e4m3 KV dequant inside the MMA flash-attention kernels (fleet squash of the PR net diff, includes the constant-V-load change for unpadded head dims; the `use_cp_async` definition is kept on its own line — a glued-behind-comment form broke nvcc 13.2 in the 2026-12-04 side-build); vec gather_rows dropped in favor of master's merged use_kv_rows (#32520) |
 | #25453 | Metal: extend small-batch mat-vec dispatch to 16 rows — rebased onto master's r1ptg machinery (#33034): ne11 9–16 map to r1ptg 3/4/5 |
+
+Three small fixups ride along (see `git log --fixup`-style subjects):
+GGML_PREC_UNDEFINED for #31993, AMPERE tile dispatch for #33131, the
+use_cp_async own-line nvcc-13.2 guard for #31802, the esimd moe-route
+`ngroups` completion for #33154, and a whitespace restore for #25453.
 
 Fleet patch on top: lightning-indexer query-tile rewrite (+4.7% pp131k on the
 2026-11-10 fleet branch, PPL parity +0.03%, deployed in production since
@@ -174,6 +179,6 @@ PLE), #33034 (Metal short mat-vec lanes), #34384 (OpenCL backend split).
 - #34406 (LEAKY_RELU BF16), #34367 (conv_2d_dw BF16 CUDA), #34348 (MMVF F32
   few rows): niche ops, no fleet model hits them.
 - #34354 (ggml-hip LLVM 21 segfault): no HIP fleet.
-- #34426 (Metal tiled transposed copies): perf-only, and the megamac A/B
+- #34426 (Metal tiled transposed copies): perf-only, and the workstation-host A/B
   debt from the 20261127 Metal carries is still open — revisit after that
   measurement.
