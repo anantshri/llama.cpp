@@ -1013,8 +1013,19 @@ static bool ggml_cuda_fattn_mma_f16_fused_q_applies(const int cc, const ggml_ten
     memcpy(&logit_softcap, (const float *) dst->op_params + 2, sizeof(float));
     const int gqa_ratio = Q->ne[2] / K->ne[2];
     const bool use_gqa_opt = ggml_cuda_fattn_ext_use_gqa_opt(Q, K, V, dst->src[3], max_bias);
-    // Mirror of switch_ncols2 (Volta's %-rules can differ but never fuse there: nstages = 0 without cp.async).
-    const int ncols2 = !use_gqa_opt ? 1 : gqa_ratio > 4 ? 8 : gqa_ratio > 2 ? 4 : gqa_ratio > 1 ? 2 : 1;
+    // Mirror of switch_ncols2 + the [fleet #31641] large-batch ncols2 picker in get_ncols2
+    // (Volta's %-rules can differ but never fuse there: nstages = 0 without cp.async; get_ncols2
+    // early-returns before the picker, so the picker must not apply on Volta here either).
+    int ncols2 = !use_gqa_opt ? 1 : gqa_ratio > 4 ? 8 : gqa_ratio > 2 ? 4 : gqa_ratio > 1 ? 2 : 1;
+    if (cc != GGML_CUDA_CC_VOLTA && GGML_CUDA_CC_IS_NVIDIA(cc) && Q->ne[1] >= 32 && gqa_ratio > 4 &&
+        ggml_get_op_params_i32(dst, 4) == 0) {
+        const auto padded = [&](const int n) { return (gqa_ratio + n - 1) / n * n; };
+        for (const int n : {4, 2}) {
+            if (padded(n) < padded(ncols2)) {
+                ncols2 = n;
+            }
+        }
+    }
     if (ncols2 == 1) {
         return false; // general route: no fused instance there (its nstages is 0 anyway)
     }
