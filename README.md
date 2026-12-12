@@ -104,10 +104,11 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 
 # fleet-opt-20261211 — combined fleet performance branch
 
-> **Fleet deploy branch.** Not stock llama.cpp: upstream master `882b18948`
-> (pinned 2026-12-11) plus cherry-picked commits covering the current
-> SYCL / CUDA / Metal performance work, built and gated as one tree. This is
-> the branch production serving runs.
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master at pick
+> time `87fc32a54` (2026-12-12; the branch is kept rebased onto the current
+> head) plus cherry-picked commits covering the current SYCL / CUDA / Metal
+> performance work, built and gated as one tree. This is the branch
+> production serving runs.
 
 ## Carry manifest (15 PRs)
 
