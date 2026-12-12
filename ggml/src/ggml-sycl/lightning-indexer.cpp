@@ -115,7 +115,7 @@ static void lightning_indexer_f32_sycl(
     // loop site, and the downstream top-k selection order is already
     // schedule-dependent run-to-run even on an unchanged binary); the
     // measured effect is PPL parity: 6.1643 vs 6.1628/6.1624 on the same
-    // 120k-token wiki slice (dumbo B70, 2026-11-11).
+    // 120k-token wiki slice (B70 host, 2026-11-11).
     constexpr int64_t QS_PER_SUBGROUP = 16;
     constexpr int64_t SUBGROUPS_PER_BLOCK = 4;
     constexpr int64_t QUERIES_PER_BLOCK = SUBGROUPS_PER_BLOCK * QS_PER_SUBGROUP;
