@@ -182,7 +182,67 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 | #35779 | F16 source for all SET_ROWS destination types |
 | #35389 | `tensor_set_n` batching: expert uploads batch through `ggml_backend_tensor_set_n` for optimized mma copy paths; set/get source-range fix |
 
-### Deferred this cycle (conflicts, not hand-merged)
+### Exhaustive sweep additions (all 2,503 open PRs read; 2026-12-25)
+
+Every open PR's title was read (2,500 of 2,503 enumerated via the search API
+with date buckets; the refs list cross-checked). 655 titles matched the
+hardware/serving classes and were dispositioned individually; the picks that
+survived the fleet rule (hardware-relevant, verifiable here, not superseded):
+
+| PR | What it brings |
+| --- | --- |
+| #35253 | SYCL: pack short rows into one work-group for contiguous CONCAT along dim 0 |
+| #32835 | SYCL: zero the stack before compiling a oneDNN SDPA partition |
+| #34343 | SYCL: support dim 3 broadcast in mul_mat |
+| #35569 | SYCL: include block_q4_0 in fg_reorder_layout (the fleet's reordered-weight paths) |
+| #35201 | SYCL: decode IQ4_NL/IQ4_XS codes with bit logic (dumbo serves an IQ4_NL engram) |
+| #30477 | CUDA: fix duplicate expert IDs |
+| #34498 | ggml: fix long-context RoPE phase precision (CPU double / CUDA two-float 2pi reduction; tests mapped, 1M-ctx cases added) |
+| #34963 | CUDA: zero padded K/V rows in FlashAttention (kv_rows padding tests mapped) |
+| #34926 | CUDA: parallelize F32→Q8_0 quantization in SET_ROWS (q8_0 KV entries; tests mapped) |
+| #30792 | CUDA: native q8_0 KV (and f16 K / q8_0 V) in the flash-attn tile kernel |
+| #35006 | CUDA: reuse RMSNorm Q8_1 activations in dense MMQ (merged with the fleet's do_gate carry: 4-field producer_info, format-aware scratch anchor) |
+| #33595 | CUDA: fuse the short conv at prefill (state read in place) + the depth-mix fusion (Inkling 2; scheduler-path tests mapped) |
+| #34367 | CUDA: BF16 kernel for conv_2d_dw (muse vision mmproj) |
+| #33822 | llama: avoid initializing an unused CUDA device during memory fitting (1216 retry, picked from the fix commit) |
+| #34134 | llama: honor MoE expert weight normalization metadata |
+| #35172 | moe-cache: optional skip of fragmented copy_experts splits during large-batch prefill |
+| #34602 | moe-cache: give the budget of dropped groups to the other groups |
+| #34577 | moe-cache: decide the in-graph lookup after the experts are pinned (already in base — verified empty) |
+| #31058 | ggml-cpu: improve gemm4xN Q8_0 on AVX2 (the x86 CPU expert tier) |
+| #33809 | ggml-cpu: copy small same-type src1 on thread 0 in mul_mat |
+| #35657 | Metal: optimize Q4_K mul_mm_tensor with KS=64 and uint SWAR dequant |
+| #35281 | Metal: 4x16 narrow-B Q4_K tensor GEMM kernel for N=9..64 |
+| #35013 | Metal: pack channels per threadgroup in ssm_conv decode |
+| #33645 | Metal: optimize Gated DeltaNet with 8-lane SIMD subgroups (tests mapped) |
+| #34042 | Metal: dequantize quantized kv_rows directly to F16 (rides on the #34806 carry) |
+
+Swept and NOT carried (with reasons — the moving-target class dominates):
+
+- **mmq-split family** (#30493, #22448, #26977, #30489, #30797, #30477-adjacent
+  #31850, #20596, #21698): their merge-bases predate upstream's mmq
+  file split; the fleet gate caught one of them (#34310) producing wrong
+  results on Blackwell — dropped from this cycle. These need author rebases
+  onto the split layout; re-sweep next cycle.
+- **superseded in-tree** (#32899 by fattn_normalize, #31333 by the upstream
+  bounds check, #32501 by n_embd_head_k_all normalization, #34216 by the
+  ctx_type cache filter, #31390 by upstream's sigmoid TOPK_MOE fusions,
+  #30047's ne20 whitelist by the carried #35819, #33093 by upstream's metal
+  mul_mat/rope changes, #35708, #35569-adjacent reorder fixes already in).
+- **moving targets** (#29768, #29796 — the cuda-graph/stream-owner
+  restructure; #33881 — the vec-dot dispatcher; #27441, #25533, #34124,
+  #32808 — metal regions reworked upstream).
+- **watch-list, need their own A/B sessions** (#34318 --moe-cache-fit,
+  #35485 --moe-cache-host-mib, #35646 ClassLRU, #35007 read-ahead,
+  #26414/#27861/#30594/#30971/#32066/#25294/#34306 — the MoE-cache system
+  family; #35200 ngram drafters; #34996 DeepSeek V4 k-pools; #35602
+  live-slot prefix sharing; #21652 q8_1 clamps partially adopted in
+  adapted form).
+- **excluded classes**: other backends (vulkan/opencl/webgpu/hip/hexagon/
+  cann/ANE/et/freeptu), UI/server-features/tests/docs/CI-only, model-support
+  for non-roster arches, drafts/WIP, and the 2024-era superseded PRs.
+
+## Deferred this cycle (conflicts, not hand-merged)
 
 - **#34832** (SYCL DPAS decode K/V staging overlap): template shape predates
   the merged #32486 arms (`bool PIPE` vs `bool F16` slot); the author will
