@@ -111,7 +111,7 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 > attention-mask correctness fix, built and gated
 > as one tree. This is the branch production serving runs.
 
-## Carry manifest (16 entries)
+## Carry manifest (16 entries; a second tranche of 20 follows below)
 
 Twelve PRs kept from fleet-opt-20261211 (rebased onto the 2026-12-16 master)
 plus four new this cycle:
@@ -138,6 +138,58 @@ plus four new this cycle:
 Three small fixups ride along: GGML_PREC_UNDEFINED for #31993, AMPERE tile
 dispatch for #33131, the esimd moe-route `ngroups` completion for #33154,
 the ncols2-picker mirror for #31802, and a whitespace restore for #25453.
+
+## Second tranche: DGX Spark / dual B70 / Metal (20 more picks, all clean applies)
+
+Cherry-picked onto the first tranche. CUDA and SYCL picks are compile- and
+run-gated on the fleet's sm_120 card, a B70 and an sm_121 (GB10) compile-only
+build. **The Metal picks are NOT compiled by the fleet's agent** (no Metal
+toolchain, no SSH to the Mac hosts): they are clean applies with upstream CI
+as the only proxy, and the Metal build gate is owed on the Metal hosts
+(M4 Max, M1 Mac mini 8 GB, M4 MacBook Air 24 GB).
+
+DGX Spark (GB10, sm_121, unified memory) and dual-node RPC:
+
+| PR | What it brings |
+| --- | --- |
+| #33755 | ggml-cpu: report MemAvailable as free host memory on Linux (the same fix the pin commit made locally for the MoE cache, done at the source; unified-memory hosts size their fits from this) |
+| #32992 | llama: release the page cache copy of each tensor after a buffered read (a model of several hundred GiB no longer sits twice in a shared memory pool) |
+| #34607 | cuda : skip fully masked tiles in vector FlashAttention |
+| #34718 | CUDA : use MMVF for float MUL_MAT_ID experts on NVIDIA at small batch sizes |
+| #32851 | NCCL compilation and use docs (dual-node tensor parallelism) |
+
+Dual Arc B70 Pro (SYCL, Xe2):
+
+| PR | What it brings |
+| --- | --- |
+| #34863 | llama : do not share compute buffers with split mode tensor (#34202 + `-sm tensor` on two GPUs) |
+| #33609 | [SYCL] `GGML_SYCL_ENABLE_COMMU_FAST` to switch the commu_fast method off in `-sm tensor` |
+| #34643 | sycl: do not record a mul_mat that ends in the host-waiting gemm into a SYCL graph |
+| #34569 | sycl : support `ggml_internal_top_k_rows` (the sparse-attention models on SYCL) |
+| #34671 | [SYCL] bf16 in GEMV, permuted fp16/bf16 tensors |
+
+Metal (M4 Max / M1 mini 8 GB / M4 Air 24 GB):
+
+| PR | What it brings |
+| --- | --- |
+| #32801 | metal : limit reported free memory to what the system has available (the fitting on an 8 GB host) |
+| #34165 | metal : avoid redundant blit copies on unified memory (up to 2x faster MoE offload) |
+| #34806 | metal : support `ggml_internal_top_k_rows` and inline kv_rows in FA (sparse-attention models on Metal) |
+| #34822 | metal : more rows a simdgroup for k-quant MUL_MAT_ID mat-vec |
+| #34110 | metal : grouped mul_mat_id kernel at 128+ token-expert pairs |
+| #34821 | metal : align the direct mul_mm path for mmap'd F16/BF16 weights |
+| #34211 | metal : fix dst stride in kernel_diag_f32, loop counter overflow in gated_delta_net |
+| #32622 | metal : fix SOLVE_TRI threadgroup memory overflow for large n |
+
+Deferred (conflicted; not hand-merged): #34381 (direct I/O for oversized RPC
+tensor splits — semantic merge in the model loader), #34149 (staged pageable
+uploads — predates the `common.cuh` header split), #33822 (did not apply),
+#33487 and #34832 (SYCL kv_rows FA and the DPAS decode overlap — both touch
+`fattn-dpas.cpp` where this branch carries its own arms), #32750 (XMX 4/4,
+3 commits), #32058 (comm_exchange_fast V2, 10 commits), #34716 (Metal mixed-KV
+FA, `ggml-metal-ops.cpp`), #33455 and #33093 (Metal fixes whose
+`test-backend-ops.cpp` hunks collide with each other's rework of the same test
+declarations). Each is a candidate for the next cycle once rebased upstream.
 
 ## Dropped from fleet-opt-20261211 (this rebase)
 
