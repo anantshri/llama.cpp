@@ -3533,10 +3533,14 @@ struct test_mul_mat_add : public test_case {
     const ggml_type type_dst; // type of the mat-mul results
     const ggml_type type_res; // type of the residual
     const int64_t k_v; // row size of a in memory, a is a strided view if this is not 0
+    const ggml_prec prec_acc;
+    const bool high_range;
 
     test_mul_mat_add(ggml_type type_a, int64_t m, int64_t n, int64_t k, mul_mat_add_mode mode = MUL_MAT_ADD_MM_RES,
-            ggml_type type_dst = GGML_TYPE_F32, ggml_type type_res = GGML_TYPE_F32, int64_t k_v = 0)
-        : type_a(type_a), m(m), n(n), k(k), mode(mode), type_dst(type_dst), type_res(type_res), k_v(k_v) {
+            ggml_type type_dst = GGML_TYPE_F32, ggml_type type_res = GGML_TYPE_F32, int64_t k_v = 0,
+            ggml_prec prec_acc = GGML_PREC_UNDEFINED, bool high_range = false)
+        : type_a(type_a), m(m), n(n), k(k), mode(mode), type_dst(type_dst), type_res(type_res), k_v(k_v),
+          prec_acc(prec_acc), high_range(high_range) {
         GGML_ASSERT(mode != MUL_MAT_ADD_B_INPLACE || m == k);
     }
 
@@ -3551,7 +3555,29 @@ struct test_mul_mat_add : public test_case {
         if (k_v != 0) {
             s += "," + VAR_TO_STR(k_v);
         }
+        if (prec_acc != GGML_PREC_UNDEFINED) {
+            s += "," + VAR_TO_STR(prec_acc);
+        }
+        if (high_range) {
+            s += "," + VAR_TO_STR(high_range);
+        }
         return s;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        if (!high_range) {
+            test_case::initialize_tensors(ctx);
+            return;
+        }
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (strcmp(t->name, "a") == 0) {
+                init_tensor_uniform(t, -1e-3f, 1e-3f);
+            } else if (strcmp(t->name, "b") == 0) {
+                init_tensor_uniform(t, 1e5f, 2e5f);
+            } else {
+                init_tensor_uniform(t, -1.0f, 1.0f);
+            }
+        }
     }
 
     std::string op_desc(ggml_tensor * t) override {
@@ -3575,6 +3601,12 @@ struct test_mul_mat_add : public test_case {
 
         ggml_set_compute_type(ctx, type_dst);
         ggml_tensor * mm  = ggml_mul_mat(ctx, a, b);
+        if (prec_acc != GGML_PREC_UNDEFINED) {
+            ggml_prec_set_acc(mm, prec_acc);
+        }
+        ggml_set_name(a,   "a");
+        ggml_set_name(b,   "b");
+        ggml_set_name(res, "res");
         ggml_tensor * out = nullptr;
         switch (mode) {
             case MUL_MAT_ADD_MM_RES:
@@ -5013,6 +5045,9 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         for (ggml_type type_a : {GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q5_K, GGML_TYPE_F16}) {
             for (mul_mat_add_mode mode : {MUL_MAT_ADD_MM_RES, MUL_MAT_ADD_RES_MM, MUL_MAT_ADD_ROW, MUL_MAT_ADD_RES_INPLACE, MUL_MAT_ADD_MM_MM}) {
                 test_cases.emplace_back(new test_mul_mat_add(type_a, 1000, n, 1024, mode));
+    // F16 MUL_MAT + ADD fusion must preserve explicit F32 accumulation precision on high-range F32 activations
+    test_cases.emplace_back(new test_mul_mat_add(GGML_TYPE_F16, 1000, 1, 1024, MUL_MAT_ADD_MM_RES, GGML_TYPE_F32, GGML_TYPE_F32, 0, GGML_PREC_F32, true));
+    test_cases.emplace_back(new test_mul_mat_add(GGML_TYPE_F16, 1000, 1, 1024, MUL_MAT_ADD_RES_MM, GGML_TYPE_F32, GGML_TYPE_F32, 0, GGML_PREC_F32, true));
             }
             test_cases.emplace_back(new test_mul_mat_add(type_a, 2048, n, 2048, MUL_MAT_ADD_B_INPLACE));
         }
