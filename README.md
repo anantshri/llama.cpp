@@ -107,13 +107,14 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 > **Fleet deploy branch.** Not stock llama.cpp: upstream master at pick
 > time `31b1a6119` (2026-12-16, v1.2.0; the branch is kept rebased onto the
 > current head) plus cherry-picked commits covering the current SYCL / CUDA /
-> Metal performance work and the MoE-cache host-pinning fix, built and gated
+> Metal performance work, the MoE-cache host-pinning fix and a DeepSeek V4.1
+> attention-mask correctness fix, built and gated
 > as one tree. This is the branch production serving runs.
 
-## Carry manifest (15 entries)
+## Carry manifest (16 entries)
 
 Twelve PRs kept from fleet-opt-20261211 (rebased onto the 2026-12-16 master)
-plus three new this cycle:
+plus four new this cycle:
 
 | PR | What it brings |
 | --- | --- |
@@ -129,9 +130,10 @@ plus three new this cycle:
 | #34417 | SYCL: batched BF16 mul_mat runs on an F16 copy through the strided-batched GEMM instead of one library GEMM per batch (same element size, strides carry over) |
 | #34386 | CUDA: tile the ssm_conv_state fusion along tokens for prompt batches — drops a transposed CONCAT copy for GDN conv-state models (Qwen3.5/Qwen3-Next/Qwen4/GLM5-Next class); follow-up to merged #33868 |
 | #34347 | Metal: fix premature half-precision rounding in the Q4_K dequantizer (high-nibble path) |
-| fleet pin | llama, ggml-cuda: the MoE cache pins its host experts on Linux. `ggml_cuda_register_host_enabled()` defaulted OFF on Linux, so the cache's budgeted pinning never ran and every cache-miss upload was a pageable staged copy. Default flipped (the MoE cache pin path is the only caller), `MemAvailable` for the free cap, `LLAMA_MOE_CACHE_PIN_FRACTION` overrides the half-of-RAM budget. Decode 2-3x on an experts-on-host MoE at 1 token; greedy output bit-identical |
+| fleet pin | llama, ggml-cuda: the Linux follow-up to #33612. That PR page-locks the MoE cache's mmap'd host experts for fast DMA and enabled host-buffer registration by default on Windows only, deferring Linux because read-only `cudaHostRegister` was believed unsupported there. It works on the open kernel module (driver 615): registration default flipped on Linux too, `MemAvailable` for the free cap, `LLAMA_MOE_CACHE_PIN_FRACTION` overrides the half-of-RAM budget (58 of 121 GiB pinned at half the RAM). Without it every cache-miss upload on Linux is a pageable staged copy. Decode 2-3x on an experts-on-host MoE at 1 token; greedy output bit-identical |
 | fleet tuning | ggml-cuda: six cache-fill side streams (was three); matters once the copies are pinned and asynchronous |
 | #34600 | ggml-cpu: for small batches, MUL_MAT_ID cuts each expert into 16x16 chunks that all threads take from the per-expert atomic counter instead of a fixed 1/nth slice per thread — on hybrid CPUs (P-cores + E-cores) the fixed split makes the fast threads wait for the slow ones. +13% tg at -t 14, +26% at -t 20 on CPU experts, bit-exact |
+| #34914 | deepseek41: rebuild the small-batch attention mask when the window mask is replaced. The cached gather mask bundles the window mask and was only cleared for a sliced ubatch, so layers after the last KV source (21-23 of the real model) could reuse a mask naming window rows earlier ubatches never computed. Stale after any earlier request in the context; the last logits of a prompt moved by up to 0.67 with a 4/16/32-token last ubatch. Fixes #34913; new `skipped_rows` test fails on master (NMSE 6.4e-4) and passes here (6.2e-12) |
 
 Three small fixups ride along: GGML_PREC_UNDEFINED for #31993, AMPERE tile
 dispatch for #33131, the esimd moe-route `ngroups` completion for #33154,
