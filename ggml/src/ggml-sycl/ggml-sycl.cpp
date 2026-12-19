@@ -4097,11 +4097,6 @@ static void ggml_sycl_op_mul_mat(ggml_backend_sycl_context & ctx, const ggml_ten
         if constexpr(quantize_enabled) {
             dev[i].src1_ddq = dev[i].src1_ddq_alloc.alloc(ctx.pool(i), nrows1*src1_padded_col_size*q8_1_ts/q8_1_bs);
 
-            // quantize leaves the padded tail unwritten, clear it so pooled reuse is safe
-            if (src1_padded_col_size != ne10) {
-                SYCL_CHECK(CHECK_TRY_ERROR(stream->memset(dev[i].src1_ddq, 0, src1_padded_col_size*nrows1*q8_1_ts/q8_1_bs)));
-            }
-
             if (src1_on_device && src1_is_contiguous) {
                 scope_op_debug_print scope_dbg_print(__func__, "/quantize_row_q8_1_sycl", dst,
                                                      /*num_src=*/2, " : converting src1 to Q8_1");
