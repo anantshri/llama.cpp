@@ -102,7 +102,42 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain
 - [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++ - Public domain
 
-# fleet-opt-20261216 — combined fleet performance branch
+# fleet-opt-20261219 — combined fleet performance branch
+
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master `79513e8fb`
+> (2026-12-19; includes the Muse Glimmer 1.5 merge `b4db4ebf` — vision+video
+> and converter support) plus the full fleet-opt-20261216 carry (49 commits,
+> replayed with the test-suite mappings for upstream's #35075 per-op test
+> split) plus the new-cycle picks below. Supersedes fleet-opt-20261216.
+
+## New this cycle (5 picks)
+
+| PR | What it brings |
+| --- | --- |
+| #35154 (core: 0823873f4 + 2ab119e54) | kv-cache: `--cache-type-k-swa` / `--cache-type-v-swa` — separate KV cache dtype for sliding-window layers. The hybrid-int4 muse-glimmer-1.5 arm (q4_1 global / f16 SWA) and any SWA VRAM squeeze ride on this. The PR's DeepSeek-V4.1-specific tail commit (e09483ccb) is deliberately NOT carried — it collides with the fleet's own deepseek41 carries and the muse rollout does not need it |
+| #35170 | mtmd: Muse Glimmer video frame sampling matches Transformers (temporal patch embedding exactness) |
+| #34149 | cuda: `GGML_CUDA_STAGED_UPLOAD=<n>` — pageable uploads through small pinned buffers (31 → 62 GB/s on the link for the unpinned remainder; opt-in env, zero effect when unset) |
+
+Rebased away as already-superseded upstream (no action needed, upstream's
+shape is in the base): the fleet's split-mode compute-buffer pick (#34202 +
+the #34318 refactor), `GGML_SYCL_ENABLE_COMMU_FAST` (e06355a36), SYCL
+`ggml_internal_top_k_rows` (#34569), SYCL bf16-GEMV (4f883fdd5), and the
+SOLVE_TRI overflow fix (#32103 as 4180722ee — the fleet variant survives
+only as its two comment blocks, which upstream's merge lacks). Deferred,
+stale: #27475 (Muse Glimmer thinking tags) — 300-line conflict against the
+rewritten chat.cpp; `--chat-template-kwargs` covers the use case.
+
+Test-suite note: upstream #35075 split `test-backend-ops.cpp` into
+`tests/test-backend-ops/` per-op files. Every carried commit's test hunk was
+mapped onto the new files (attention/gemm/fusion/other/…), with per-hunk
+anchors asserted.
+
+## Previous cycle (fleet-opt-20261216)
+
+## fleet-opt-20261216 — combined fleet performance branch
+
+> **Superseded by fleet-opt-20261219 above** (kept here for the carry
+> manifest below; was never deployed to production).
 
 > **Fleet deploy branch.** Not stock llama.cpp: upstream master at pick
 > time `31b1a6119` (2026-12-16, v1.2.0; the branch is kept rebased onto the
