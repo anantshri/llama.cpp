@@ -2817,6 +2817,21 @@ struct llama_moe_cache::impl {
         }
         const binding & b = *pb;
         const group & g = groups[layers[b.il].ig];
+        static const bool skip_prefill_copy = []() {
+            const char * env = std::getenv("LLAMA_MOE_CACHE_SKIP_PREFILL_COPY");
+            return env != nullptr && std::atoi(env) != 0;
+        }();
+        if (skip_prefill_copy) {
+            return 0;
+        }
+        // the large ubatches overwrite the borrowed banks
+        if (is_borrowed(layers[b.il].ig)) {
+            return 0;
+        }
+        // a graph that looks up this group on the device: the host does not know the cache
+        if (g.dev.dev_newer) {
+            return 0;
+        }
 
         // large batches only read the cache, so the experts used in generation stay in it
         const int32_t pil = layers[b.il].phys_il >= 0 ? layers[b.il].phys_il : b.il;
