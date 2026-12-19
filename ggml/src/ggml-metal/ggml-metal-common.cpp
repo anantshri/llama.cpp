@@ -42,6 +42,20 @@ bool ggml_metal_op_mul_mat_use_mm(const struct ggml_tensor * op, bool has_simdgr
 }
 
 bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
+    // the map0 grouped prepass kernel is instantiated per exact n_expert_used in
+    // kernels/mul_mm.metal ("kernel_mul_mm_id_map0_ne20_<ne20>"). Requesting any
+    // other value builds a pipeline name that no library defines — compile_pipeline
+    // then returns a null pipeline and the first use segfaults. Gate the dispatch on
+    // the instantiated set; everything else falls back to the per-pair kernel path.
+    // Keep this list in sync with the host_name list in kernels/mul_mm.metal.
+    switch (op->src[2]->ne[0]) {
+        case 1: case 2: case 4: case 5: case 6: case 8: case 9:
+        case 10: case 16: case 22:
+            break;
+        default:
+            return false;
+    }
+
     const int64_t ne00 = op->src[0]->ne[0];
     const int64_t ne02 = op->src[0]->ne[2];
     const int64_t ne20 = op->src[2]->ne[0];
