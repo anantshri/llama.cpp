@@ -1227,3 +1227,27 @@ typedef decltype(kernel_top_k_rows_grouped<float>)   kernel_top_k_rows_grouped_f
 template [[host_name("kernel_top_k_rows_grouped_i32")]] kernel kernel_top_k_rows_grouped_i_t kernel_top_k_rows_grouped<int32_t>;
 template [[host_name("kernel_top_k_rows_grouped_f16")]] kernel kernel_top_k_rows_grouped_h_t kernel_top_k_rows_grouped<half>;
 template [[host_name("kernel_top_k_rows_grouped_f32")]] kernel kernel_top_k_rows_grouped_f_t kernel_top_k_rows_grouped<float>;
+
+kernel void kernel_add_scale_f32(
+        constant uint & count,
+        device const float * x,
+        device const float * y,
+        device float * out,
+        constant float & scale,
+        uint i [[thread_position_in_grid]]) {
+    if (i < count) {
+        out[i] = (x[i] + y[i]) * scale;
+    }
+}
+
+kernel void kernel_sigmoid_mul_f32(
+        constant uint & count,
+        device const float * x,
+        device const float * y,
+        device float * out,
+        uint i [[thread_position_in_grid]]) {
+    if (i < count) {
+        float gate = 1.0f / (1.0f + exp(-x[i]));
+        out[i] = y[i] * gate;
+    }
+}
