@@ -41,7 +41,7 @@ bool ggml_metal_op_mul_mat_use_mm(const struct ggml_tensor * op, bool has_simdgr
            has_simdgroup_mm && ne11 > 8 && ne00 >= 32;
 }
 
-bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm) {
+bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm, size_t max_tg_mem) {
     const int64_t ne00 = op->src[0]->ne[0];
     const int64_t ne02 = op->src[0]->ne[2];
     const int64_t ne20 = op->src[2]->ne[0];
@@ -49,8 +49,16 @@ bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_sim
 
     // the grouped kernel amortizes the expert-map setup over the (token, expert) pairs:
     // at 128 pairs it already beats the per-pair mat-vec kernel, well below 32 tokens
-    // when a token uses many experts
-    return has_simdgroup_mm && ne00 >= 64 && ne02 <= 1024 && (ne21 >= 32 || ne20*ne21 >= 128);
+    // when a token uses many experts (fleet #34110)
+    if (!has_simdgroup_mm || ne00 < 64 || ne02 > 1024 || (ne21 < 32 && ne20*ne21 < 128)) {
+        return false;
+    }
+
+    // per expert: entry count + base offset, followed by the staging of the ids of ntg tokens (matches kernel_mul_mm_id_map0).
+    // ne20 is a function constant (#35819), so any value gets a valid kernel; this guard is for its shared memory.
+    const size_t smem = GGML_PAD(2*(size_t) ne02*sizeof(uint32_t) + (size_t) ne02*ne20*sizeof(uint16_t), 16);
+
+    return smem <= max_tg_mem;
 }
 
 // the most src1 rows of the few-row MMA kernels
