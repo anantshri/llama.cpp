@@ -107,20 +107,58 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [jb55/rotate-bits.h](https://github.com/jb55/rotate-bits.h) - Single-header bit rotation helpers, used by `sha256.c` - MIT License
 - [google/shaderc](https://github.com/google/shaderc) - Shader compilation library, used by Vulkan backend - Apache 2.0 License
 
-# fleet-opt-20261211 — combined fleet performance branch
+# fleet-opt-20261219 — combined fleet performance branch
 
-> **Fleet deploy branch.** Not stock llama.cpp: upstream master at pick
-> time `87fc32a54` (2026-12-12; the branch is kept rebased onto the current
-> head) plus cherry-picked commits covering the current SYCL / CUDA / Metal
-> performance work, built and gated as one tree. This is the branch
-> production serving runs.
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master `79513e8fb`
+> (2026-12-19; includes the Muse Glimmer 1.5 merge `b4db4ebf` — vision+video
+> and converter support) plus the full fleet-opt-20261216 carry (49 commits,
+> replayed with the test-suite mappings for upstream's #35075 per-op test
+> split) plus the new-cycle picks below. Supersedes fleet-opt-20261216.
 
-## Carry manifest (11 PRs)
-
-Kept from fleet-opt-20261127 (rebased onto the 2026-12-11 master):
+## New this cycle (5 picks)
 
 | PR | What it brings |
 | --- | --- |
+| #35154 (core: 0823873f4 + 2ab119e54) | kv-cache: `--cache-type-k-swa` / `--cache-type-v-swa` — separate KV cache dtype for sliding-window layers. The hybrid-int4 muse-glimmer-1.5 arm (q4_1 global / f16 SWA) and any SWA VRAM squeeze ride on this. The PR's DeepSeek-V4.1-specific tail commit (e09483ccb) is deliberately NOT carried — it collides with the fleet's own deepseek41 carries and the muse rollout does not need it |
+| #35170 | mtmd: Muse Glimmer video frame sampling matches Transformers (temporal patch embedding exactness) |
+| #34149 | cuda: `GGML_CUDA_STAGED_UPLOAD=<n>` — pageable uploads through small pinned buffers (31 → 62 GB/s on the link for the unpinned remainder; opt-in env, zero effect when unset) |
+
+Rebased away as already-superseded upstream (no action needed, upstream's
+shape is in the base): the fleet's split-mode compute-buffer pick (#34202 +
+the #34318 refactor), `GGML_SYCL_ENABLE_COMMU_FAST` (e06355a36), SYCL
+`ggml_internal_top_k_rows` (#34569), SYCL bf16-GEMV (4f883fdd5), and the
+SOLVE_TRI overflow fix (#32103 as 4180722ee — the fleet variant survives
+only as its two comment blocks, which upstream's merge lacks). Deferred,
+stale: #27475 (Muse Glimmer thinking tags) — 300-line conflict against the
+rewritten chat.cpp; `--chat-template-kwargs` covers the use case.
+
+Test-suite note: upstream #35075 split `test-backend-ops.cpp` into
+`tests/test-backend-ops/` per-op files. Every carried commit's test hunk was
+mapped onto the new files (attention/gemm/fusion/other/…), with per-hunk
+anchors asserted.
+
+## Previous cycle (fleet-opt-20261216)
+
+## fleet-opt-20261216 — combined fleet performance branch
+
+> **Superseded by fleet-opt-20261219 above** (kept here for the carry
+> manifest below; was never deployed to production).
+
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master at pick
+> time `31b1a6119` (2026-12-16, v1.2.0; the branch is kept rebased onto the
+> current head) plus cherry-picked commits covering the current SYCL / CUDA /
+> Metal performance work, the MoE-cache host-pinning fix and a DeepSeek V4.1
+> attention-mask correctness fix, built and gated
+> as one tree. This is the branch production serving runs.
+
+## Carry manifest (16 entries; a second tranche of 20 follows below)
+
+Twelve PRs kept from fleet-opt-20261211 (rebased onto the 2026-12-16 master)
+plus four new this cycle:
+
+| PR | What it brings |
+| --- | --- |
+| #25453 | Metal: extend small-batch mat-vec dispatch to 16 rows — rebased onto master's r1ptg machinery (#33034): ne11 9–16 map to r1ptg 3/4/5 |
 | #31748 | SYCL: large-register-file flash_attn_tile |
 | #32486 | SYCL: env-gated F16-KV decode arm + re-tiled (KG=4) Q8_0 decode arm for fattn-dpas on Xe2 |
 | #32961 | SYCL: MMQ re-enabled for Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, with the q8_1 scratch padding zeroed (fixes the bug that got MMQ disabled) |
@@ -129,57 +167,131 @@ Kept from fleet-opt-20261127 (rebased onto the 2026-12-11 master):
 | #31993 | SYCL: oneDNN reads reordered Q4_0 as u4 — removes the per-call weight-to-f16 walk (env GGML_SYCL_Q4_0_U4_GEMM to revert; fixup uses GGML_PREC_UNDEFINED, the alias upstream removed) |
 | #31641 | CUDA: FA MMA ncols2 picked with the least head padding for large batches — REBASED onto master's `get_ncols2` helper: the picker now lives in the helper (NVIDIA, Q>=32 rows, gqa>4, no n_kv_max sparse hint), master's switch + sparse-preference dispatch kept; test matrix keeps master's MLA low-ratio cases and adds the PR's GQA-ratio 5/6 cases |
 | #31802 | CUDA: fused q8_0/q4_0/f8_e4m3 KV dequant inside the MMA flash-attention kernels (fleet squash of the PR net diff, includes the constant-V-load change for unpadded head dims; the `use_cp_async` definition is kept on its own line — a glued-behind-comment form broke nvcc 13.2 in the 2026-12-04 side-build); vec gather_rows dropped in favor of master's merged use_kv_rows (#32520) |
-| #25453 | Metal: extend small-batch mat-vec dispatch to 16 rows — rebased onto master's r1ptg machinery (#33034): ne11 9–16 map to r1ptg 3/4/5 |
+| #34417 | SYCL: batched BF16 mul_mat runs on an F16 copy through the strided-batched GEMM instead of one library GEMM per batch (same element size, strides carry over) |
+| #34386 | CUDA: tile the ssm_conv_state fusion along tokens for prompt batches — drops a transposed CONCAT copy for GDN conv-state models (Qwen3.5/Qwen3-Next/Qwen4/GLM5-Next class); follow-up to merged #33868 |
+| #34347 | Metal: fix premature half-precision rounding in the Q4_K dequantizer (high-nibble path) |
+| fleet pin | llama, ggml-cuda: the Linux follow-up to #33612. That PR page-locks the MoE cache's mmap'd host experts for fast DMA and enabled host-buffer registration by default on Windows only, deferring Linux because read-only `cudaHostRegister` was believed unsupported there. It works on the open kernel module (driver 615): registration default flipped on Linux too, `MemAvailable` for the free cap, `LLAMA_MOE_CACHE_PIN_FRACTION` overrides the half-of-RAM budget (58 of 121 GiB pinned at half the RAM). Without it every cache-miss upload on Linux is a pageable staged copy. Decode 2-3x on an experts-on-host MoE at 1 token; greedy output bit-identical |
+| fleet tuning | ggml-cuda: six cache-fill side streams (was three); matters once the copies are pinned and asynchronous |
+| #34600 | ggml-cpu: for small batches, MUL_MAT_ID cuts each expert into 16x16 chunks that all threads take from the per-expert atomic counter instead of a fixed 1/nth slice per thread — on hybrid CPUs (P-cores + E-cores) the fixed split makes the fast threads wait for the slow ones. +13% tg at -t 14, +26% at -t 20 on CPU experts, bit-exact |
+| #34914 | deepseek41: rebuild the small-batch attention mask when the window mask is replaced. The cached gather mask bundles the window mask and was only cleared for a sliced ubatch, so layers after the last KV source (21-23 of the real model) could reuse a mask naming window rows earlier ubatches never computed. Stale after any earlier request in the context; the last logits of a prompt moved by up to 0.67 with a 4/16/32-token last ubatch. Fixes #34913; new `skipped_rows` test fails on master (NMSE 6.4e-4) and passes here (6.2e-12) |
 
-Fleet patch on top: lightning-indexer query-tile rewrite (+4.7% pp131k on the
-2026-11-10 fleet branch, PPL parity +0.03%, deployed in production since
-2026-11-11) — applied cleanly against master's lightning-indexer.cpp.
+Three small fixups ride along: GGML_PREC_UNDEFINED for #31993, AMPERE tile
+dispatch for #33131, the esimd moe-route `ngroups` completion for #33154,
+the ncols2-picker mirror for #31802, and a whitespace restore for #25453.
 
-New this cycle (PRs opened 2026-12-01..12-11, screened and picked):
+## Second tranche: DGX Spark / dual B70 / Metal (20 more picks, all clean applies)
+
+Cherry-picked onto the first tranche. CUDA and SYCL picks are compile- and
+run-gated on the fleet's sm_120 card, a B70 and an sm_121 (GB10) compile-only
+build. **The Metal picks are NOT compiled by the fleet's agent** (no Metal
+toolchain, no SSH to the Mac hosts): they are clean applies with upstream CI
+as the only proxy, and the Metal build gate is owed on the Metal hosts
+(M4 Max, M1 Mac mini 8 GB, M4 MacBook Air 24 GB).
+
+DGX Spark (GB10, sm_121, unified memory) and dual-node RPC:
 
 | PR | What it brings |
 | --- | --- |
-| #34391 | SYCL: BF16 kernel path for CONV_2D_DW + supports_op that only claims layouts the kernel handles — unblocks the ggml-org Qwen4-35B-A3B GGUF (blk.1.ple_conv1d.weight is BF16) and the #34164 test cases |
-| #34417 | SYCL: batched BF16 mul_mat runs on an F16 copy through the strided-batched GEMM instead of one library GEMM per batch (same element size, strides carry over) |
-| #34401 | SYCL: port of CUDA's Inkling 2 fusions (#33060) incl. the short-conv state-cell read (#33504) and loop-controller in-place write (#34098) follow-ups — retirement path for the inkling-2 side-build |
-| #34392 | CUDA: one warp per row for BF16 mat-vecs with short rows (64 < K <= 512), lane-0 replays the cross-warp reduction so results stay bitwise equal |
-| #34386 | CUDA: tile the ssm_conv_state fusion along tokens for prompt batches — drops a transposed CONCAT copy for GDN conv-state models (Qwen3.5/Qwen3-Next/Qwen4/GLM5-Next class); follow-up to merged #33868 |
-| #34347 | Metal: fix premature half-precision rounding in the Q4_K dequantizer (high-nibble path) |
+| #33755 | ggml-cpu: report MemAvailable as free host memory on Linux (the same fix the pin commit made locally for the MoE cache, done at the source; unified-memory hosts size their fits from this) |
+| #32992 | llama: release the page cache copy of each tensor after a buffered read (a model of several hundred GiB no longer sits twice in a shared memory pool) |
+| #34607 | cuda : skip fully masked tiles in vector FlashAttention |
+| #34718 | CUDA : use MMVF for float MUL_MAT_ID experts on NVIDIA at small batch sizes |
+| #32851 | NCCL compilation and use docs (dual-node tensor parallelism) |
 
-## Dropped from fleet-opt-20261127 (this rebase)
+Dual Arc B70 Pro (SYCL, Xe2):
 
-- #32944 (SYCL GDN replay): merged upstream as `e89795bf7`.
-- #33064 (CUDA dp4a MMQ hint for CUDA 13): merged upstream 2026-11-28.
-- #31850 (upload expert copies on a separate stream): superseded by
-  upstream's `llama_moe_cache` — device-resident expert cache with queued
-  direct-I/O uploads and pipelined flush (#33963, #34038, #34226), plus a
-  cpu_share option. The whole fleet chain is dropped (upload-stream test
-  commits, the HIP/MUSA cudaEventQuery mapping, the GGML_MOE_TRACE counter).
-- #30728 (Metal GQA fa_vec bundle): superseded by master's fa_vec rework —
-  per-simdgroup query-head bundling (sgitg scratch layout), nqptg
-  multi-token decode, per-type KV (kv_type) all live upstream now, and
-  #33034 reworked the short mat-vec lanes. Fleet's 4 commits dropped.
-- fixup(fattn) ncols2 type_K/type_V: redundant — master's dispatch carries
-  the template args everywhere.
+| PR | What it brings |
+| --- | --- |
+| #34863 | llama : do not share compute buffers with split mode tensor (#34202 + `-sm tensor` on two GPUs) |
+| #33609 | [SYCL] `GGML_SYCL_ENABLE_COMMU_FAST` to switch the commu_fast method off in `-sm tensor` |
+| #34643 | sycl: do not record a mul_mat that ends in the host-waiting gemm into a SYCL graph |
+| #34569 | sycl : support `ggml_internal_top_k_rows` (the sparse-attention models on SYCL) |
+| #34671 | [SYCL] bf16 in GEMV, permuted fp16/bf16 tensors |
 
-The base now also carries, free with the rebase: #33626 (qwen4 — retires the
-qwen4-35b side-build), #33214 (SYCL batched f16 mul_mat broadcast fix),
-#33187 (CUDA one-thread-per-row softmax/sum_rows), #32728+#32730 (SYCL XMX
-enablement 1/4+2/4), #33385 (weight scales in MUL_MAT/MUL_MAT_ID), #33868
-(CUDA GDN conv-state/prologue fusion), #34164 (conv_2d_dw_direct, qwen4exp
-PLE), #33034 (Metal short mat-vec lanes), #34384 (OpenCL backend split).
+Metal (M4 Max / M1 mini 8 GB / M4 Air 24 GB):
+
+| PR | What it brings |
+| --- | --- |
+| #32801 | metal : limit reported free memory to what the system has available (the fitting on an 8 GB host) |
+| #34165 | metal : avoid redundant blit copies on unified memory (up to 2x faster MoE offload) |
+| #34806 | metal : support `ggml_internal_top_k_rows` and inline kv_rows in FA (sparse-attention models on Metal) |
+| #34822 | metal : more rows a simdgroup for k-quant MUL_MAT_ID mat-vec |
+| #34110 | metal : grouped mul_mat_id kernel at 128+ token-expert pairs |
+| #34821 | metal : align the direct mul_mm path for mmap'd F16/BF16 weights |
+| #34211 | metal : fix dst stride in kernel_diag_f32, loop counter overflow in gated_delta_net |
+| #32622 | metal : fix SOLVE_TRI threadgroup memory overflow for large n |
+
+Deferred (conflicted; not hand-merged): #34381 (direct I/O for oversized RPC
+tensor splits — semantic merge in the model loader), #34149 (staged pageable
+uploads — predates the `common.cuh` header split), #33822 (did not apply),
+#33487 and #34832 (SYCL kv_rows FA and the DPAS decode overlap — both touch
+`fattn-dpas.cpp` where this branch carries its own arms), #32750 (XMX 4/4,
+3 commits), #32058 (comm_exchange_fast V2, 10 commits), #34716 (Metal mixed-KV
+FA, `ggml-metal-ops.cpp`), #33455 and #33093 (Metal fixes whose
+`test-backend-ops.cpp` hunks collide with each other's rework of the same test
+declarations). Each is a candidate for the next cycle once rebased upstream.
+
+## Dropped from fleet-opt-20261211 (this rebase)
+
+All merged upstream in the 2026-12-12..12-16 window; upstream's form is kept.
+
+- #33161 (CUDA constant V load length, unpadded head dim): merged as
+  `4a32c88fe` in its revised form (explicit `DVp == DV` short-circuit, the
+  `use_cp_async` definition on its own line). The fleet draft and its nvcc
+  own-line fixup are both superseded.
+- SYCL lightning-indexer query-tile rewrite (the fleet patch deployed since
+  2026-11-11): merged upstream as #31313 (`d6affb538`, "VEC and XMX
+  optimization") in a different structure — `ROWS_PER_BLOCK` blocking with
+  INT32_MAX launch chunking and the `GGML_SYCL_LIGHTNING_INDEXER*` knobs.
+- #34391 (SYCL CONV_2D_DW BF16 kernel + layout-true `supports_op`): merged
+  as `330962f16`; both fleet commits (kernel, supports_op) are in it.
+- #34401 (SYCL port of CUDA's Inkling 2 fusions): merged as `692475695`,
+  three of four files byte-identical and one review fix upstream adds that
+  the fleet draft lacked (a `max_work_group_sizes >= 1024` guard).
+- #34392 (CUDA one warp per row for BF16 mat-vecs): merged as `1f073164f`
+  and already built upon by #33381 (`T_dst` template parameter).
+
+## Free with the rebase (upstream master 2026-12-12..12-16)
+
+Of note for MoE models with experts on the host: #33473 (the large prefill
+scratch buffer becomes the decode MoE cache, automatic), #34173 (MUL_MAT_ID
+for the MoE cache: one tile record per routed column instead of scheduling
+`n_experts` mostly-empty tiles; 3.4-5.3x for batched decode on a 5090),
+#34267 (the CPU share of cache misses is computed within the graph —
+re-tune `--moe-cache-cpu-share` after this one, the author's own numbers
+show it can go either way when the CPUs are saturated), #34202 (a draft
+context shares the target's compute buffers — makes a speculative drafter
+affordable in device memory), #34215 (BF16 for SSM_CONV and GATED_DELTA_NET
+q/k/v), #31234 (q4_0/q8_0 K/V in the CUDA tile kernel), #34635, #34911,
+#33130 (MoE cache: non-host CPU buffers, per-device expert binding,
+deduplicated banks across looped layers).
 
 ## Screened out this cycle (not carried)
 
-- #34373 (SYCL 2020 deprecation cleanup): churn without a measured fleet
-  benefit.
-- #34435 (PVC per-tile memory reporting): PVC-only; the fleet SYCL part is
-  B70/Xe2.
-- #34389 (CUDA prompt-graph capture for multi-GPU receive): fleet hosts are
-  single-GPU.
-- #34406 (LEAKY_RELU BF16), #34367 (conv_2d_dw BF16 CUDA), #34348 (MMVF F32
-  few rows): niche ops, no fleet model hits them.
-- #34354 (ggml-hip LLVM 21 segfault): no HIP fleet.
-- #34426 (Metal tiled transposed copies): perf-only, and the megamac A/B
-  debt from the 20261127 Metal carries is still open — revisit after that
-  measurement.
+- #33946 (layer-wise prefill for host MoE experts, env-gated, pp16384
+  707 -> 5282 t/s on a PRO 6000 with all experts on the host): **not wired
+  for deepseek41** — the PR touches qwen35moe and qwen4exp only. A
+  deepseek41 wiring is the prerequisite; then it is the prefill lever for
+  experts-on-host models.
+- #34318 (`--moe-cache-fit`): automates the arguments that are tuned by
+  hand here (cache size, CPU share, ubatch, load mode, threads). Its rules
+  agree with the hand tuning (CPU share 0.5-0.75 with pinned host experts,
+  threads = CPUs - 2); carry when it merges.
+- #32076 (MoE cache without syncs, +2288 lines, open since 2026-11-11):
+  the author measures about 10% on CUDA/Linux. Re-evaluate on this base.
+- #34577 (decide the in-graph lookup after pinning), #34602 (budget of
+  dropped groups), #33248 (disk-backed host cache), #34893 (virtual CPU
+  devices): interaction with the pin fix is real (#34577) or the gain is
+  for a regime this branch does not serve yet.
+- #34774 is only a warning, but its measurement matters: a speculative
+  drafter on the CPU next to CPU-pinned host experts costs 20-50% of
+  decode on low-bandwidth hosts; the drafter belongs in device memory.
+
+## Previous cycle (fleet-opt-20261211)
+
+Kept from fleet-opt-20261127: the twelve PRs above. Dropped then (all
+merged or superseded upstream): #32944, #33064, the #31850 upload-stream
+chain (superseded by upstream's `llama_moe_cache`, #33963/#34038/#34226),
+the #30728 Metal GQA fa_vec bundle (superseded by master's fa_vec rework and
+#33034), and the fattn ncols2 type_K/type_V fixup (master's dispatch carries
+the template args everywhere).
