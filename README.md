@@ -254,7 +254,7 @@ Swept and NOT carried (with reasons — the moving-target class dominates):
   (#34806) after the PR forked, and another author's #35490 targets the same
   kernel. Rebase #30728 onto current master first (it needs the per-op test
   mapping anyway); the fleet takes it post-merge. The M4-Max-validated
-  kernels stay deployed via megamac's 0009-0014 patch set.
+  kernels stay deployed via the host-local 0009-0014 patch set.
 - #33487 (kv_rows FA on SYCL): sparse-attention only, no fleet model.
 - #35256 (top_k_rows subgroup rank): sparse-attention only.
 - #35201 (IQ4_NL/XS bit-logic decode): no IQ4_NL/XS roster entries.
