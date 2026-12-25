@@ -6,43 +6,8 @@
 
 #include <vector>
 
-namespace utils {
-template<typename T>
-static constexpr bool is_arithmetic_v() {
-    return std::is_arithmetic_v<T> || std::is_same_v<T, sycl::half>
-#ifdef GGML_SYCL_HAS_BF16
-        || std::is_same_v<T, sycl::ext::oneapi::bfloat16>
-#endif
-        || std::is_same_v<T, ggml_fp8_e4m3_t>
-        ;
-}
-}
-
-template<typename TIn, typename TOut>
-static inline std::enable_if_t<utils::is_arithmetic_v<TIn>() && utils::is_arithmetic_v<TOut>(), void>
-convert (const char* src, char* dst) {
-    auto src_val = *reinterpret_cast<const TIn*>(src);
-    if constexpr (std::is_same_v<TIn, ggml_fp8_e4m3_t> || std::is_same_v<TOut, ggml_fp8_e4m3_t>) {
-        // sycl::vec does not support ggml_fp8_e4m3_t, so f8 uses ggml_sycl_cast
-        *reinterpret_cast<TOut*>(dst) = ggml_sycl_cast<TOut>(src_val);
-    } else {
-        auto dst_val = sycl::vec<TIn, 1>(src_val).template convert<TOut, sycl::rounding_mode::automatic>()[0];
-        *reinterpret_cast<TOut*>(dst) = dst_val;
-    }
-}
-
-#ifdef GGML_SYCL_HAS_BF16
-// sycl::vec::convert does not provide a half -> bfloat16 path, so route through float.
-template<>
-inline void convert<sycl::half, sycl::ext::oneapi::bfloat16>(const char* src, char* dst) {
-    const float tmp = sycl::vec<sycl::half, 1>(*reinterpret_cast<const sycl::half*>(src))
-                          .template convert<float, sycl::rounding_mode::automatic>()[0];
-    *reinterpret_cast<sycl::ext::oneapi::bfloat16*>(dst) = sycl::ext::oneapi::bfloat16(tmp);
-}
-#endif
-
 template <typename TIn, typename TIdx, typename blockType, int qk, cpy_kernel_t cpyblck>
-static void set_rows_sycl_q(const char * __restrict__ src0_d,
+static void set_rows_sycl_q(const TIn * __restrict__ src0_d,
                             const TIdx * __restrict__ src1_d,
                             blockType * __restrict__ dst_d,
                             // tensor dimensions src0 and src1
@@ -89,19 +54,18 @@ static void set_rows_sycl_q(const char * __restrict__ src0_d,
         const int64_t i11         = i02 % ne11;
         const int64_t i10         = i01;
         const size_t  src_offset  = calculate_offset<3>({ nb01, nb02, nb03 }, { i01, i02, i03 });
-        const char *  src_block   = src0_d + src_offset + i00 * sizeof(TIn);
+        const TIn *   src_block   = src0_d + src_offset / sizeof(TIn) + i00;
         const size_t  src1_offset = calculate_offset<3>({ nb10, nb11, nb12 }, { i10, i11, i12 });
         const int64_t dst_row     = src1_d[src1_offset / sizeof(TIdx)];
         const size_t  dst_offset =
             calculate_offset<3>({ nb1, nb2, nb3 }, { dst_row, i02, i03 }) + (i00 / qk) * sizeof(blockType);
         char * dst_block = reinterpret_cast<char *>(reinterpret_cast<char *>(dst_d) + dst_offset);
         if constexpr (std::is_same_v<TIn, float>) {
-            cpyblck(src_block, dst_block);
+            cpyblck(reinterpret_cast<const char *>(src_block), dst_block);
         } else {
             float src_block_f32[qk];
-            const TIn * src_block_t = reinterpret_cast<const TIn *>(src_block);
             for (int j = 0; j < qk; ++j) {
-                src_block_f32[j] = (float) src_block_t[j];
+                src_block_f32[j] = ggml_sycl_cast<float>(src_block[j]);
             }
             cpyblck(reinterpret_cast<const char *>(src_block_f32), dst_block);
         }
@@ -168,7 +132,7 @@ static void set_rows_sycl_qk_host(
                 const TIn * src_row = reinterpret_cast<const TIn *>(src0_host.data() + src0_row_offset);
 
                 for (int64_t i00 = 0; i00 < ne00; ++i00) {
-                    src_row_f32[i00] = (float) src_row[i00];
+                    src_row_f32[i00] = ggml_sycl_cast<float>(src_row[i00]);
                 }
 
                 quantize_row(src_row_f32.data(), dst_row_q.data(), ne00);
@@ -232,7 +196,7 @@ static void set_rows_sycl_iq_host(
                 const TIn * src_row = reinterpret_cast<const TIn *>(src0_host.data() + src0_row_offset);
 
                 for (int64_t i00 = 0; i00 < ne00; ++i00) {
-                    src_row_f32[i00] = (float) src_row[i00];
+                    src_row_f32[i00] = ggml_sycl_cast<float>(src_row[i00]);
                 }
 
                 quantize_rows(src_row_f32.data(), dst_row_q.data(), 1, ne00, nullptr);
@@ -247,13 +211,12 @@ static void set_rows_sycl_iq_host(
 
 template<typename TIn, typename TIdx, typename TOut>
 static void k_set_rows(
-        const char * __restrict__ src0, const TIdx * __restrict__ src1, char * __restrict__ dst,
+        const TIn * __restrict__ src0, const TIdx * __restrict__ src1, TOut * __restrict__ dst,
         const int64_t ne00, const int64_t ne01, const int64_t ne02,
         const int64_t ne11, const int64_t ne12,
         const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t nb10, const size_t nb11, const size_t nb12,
         const size_t nb1, const size_t nb2, const size_t nb3,
-        const size_t src_type_size, const size_t dst_type_size,
         const int64_t total_elements,
         const sycl::nd_item<1> & item_ct1) {
 
@@ -271,24 +234,22 @@ static void k_set_rows(
     const int64_t i11 = i02 % ne11;
     const int64_t i10 = i01;
 
-    const int64_t dst_row = *(const TIdx *)((const char *)src1 + calculate_offset<3>({nb10, nb11, nb12}, {i10, i11, i12}));
+    const int64_t dst_row = src1[calculate_offset<3>({nb10, nb11, nb12}, {i10, i11, i12}) / sizeof(TIdx)];
 
-    const char * src0_row = src0 + calculate_offset<3>({nb01, nb02, nb03}, {i01, i02, i03});
-    const char * src_elem = src0_row + i00 * src_type_size;
-    char * dst_row_ptr = dst + dst_row*nb1 + i02*nb2 + i03*nb3;
-    char * dst_elem = dst_row_ptr + i00 * dst_type_size;
+    const size_t src_offset = calculate_offset<3>({nb01, nb02, nb03}, {i01, i02, i03});
+    // not calculate_offset(), which is 32-bit: dst can be larger than 2 GiB
+    const size_t dst_offset = dst_row*nb1 + i02*nb2 + i03*nb3;
 
-    convert<TIn, TOut>(src_elem, dst_elem);
+    dst[dst_offset / sizeof(TOut) + i00] = ggml_sycl_cast<TOut>(src0[src_offset / sizeof(TIn) + i00]);
 }
 
 template<typename TIn, typename TIdx, typename TOut>
 static void set_rows_sycl(
-        const char * src0_d, const TIdx * src1_d, char * dst_d,
+        const TIn * src0_d, const TIdx * src1_d, TOut * dst_d,
         const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t ne03,
         const int64_t ne11, const int64_t ne12, const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t nb10, const size_t nb11, const size_t nb12,
         const size_t nb1, const size_t nb2, const size_t nb3,
-        const size_t src_type_size, const size_t dst_type_size,
         queue_ptr stream) {
 
     const int64_t total_elements = ne00 * ne01 * ne02 * ne03;
@@ -306,7 +267,6 @@ static void set_rows_sycl(
                 nb01, nb02, nb03,
                 nb10, nb11, nb12,
                 nb1, nb2, nb3,
-                src_type_size, dst_type_size,
                 total_elements,
                 item_ct1
             );
@@ -316,8 +276,8 @@ static void set_rows_sycl(
 
 template<typename TIn, typename TIdx>
 static void set_rows_sycl(ggml_backend_sycl_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    const char * src0_d = (const char *)src0->data;
-    const TIdx * src1_d = (const TIdx *)src1->data;
+    const TIn *  src0_d = static_cast<const TIn *>(src0->data);
+    const TIdx * src1_d = static_cast<const TIdx *>(src1->data);
 
     GGML_TENSOR_BINARY_OP_LOCALS
 
@@ -325,52 +285,46 @@ static void set_rows_sycl(ggml_backend_sycl_context & ctx, const ggml_tensor * s
     switch (dst->type) {
         case GGML_TYPE_F32:
             set_rows_sycl<TIn, TIdx, float>(
-                src0_d, src1_d, (char *)dst->data,
+                src0_d, src1_d, static_cast<float *>(dst->data),
                 ne00, ne01, ne02, ne03,
                 ne11, ne12,
                 nb01, nb02, nb03,
                 nb10, nb11, nb12,
                 nb1, nb2, nb3,
-                sizeof(TIn), sizeof(float),
                 stream
             );
             break;
         case GGML_TYPE_F16:
             dpct::has_capability_or_fail(stream->get_device(), { sycl::aspect::fp16 });
             set_rows_sycl<TIn, TIdx, sycl::half>(
-                src0_d, src1_d, (char *)dst->data,
+                src0_d, src1_d, static_cast<sycl::half *>(dst->data),
                 ne00, ne01, ne02, ne03,
                 ne11, ne12,
                 nb01, nb02, nb03,
                 nb10, nb11, nb12,
                 nb1, nb2, nb3,
-                sizeof(TIn), sizeof(sycl::half),
                 stream
             );
             break;
-#ifdef GGML_SYCL_HAS_BF16
         case GGML_TYPE_BF16:
-            set_rows_sycl<TIn, TIdx, sycl::ext::oneapi::bfloat16>(
-                src0_d, src1_d, (char *)dst->data,
+            set_rows_sycl<TIn, TIdx, ggml_bf16_t>(
+                src0_d, src1_d, static_cast<ggml_bf16_t *>(dst->data),
                 ne00, ne01, ne02, ne03,
                 ne11, ne12,
                 nb01, nb02, nb03,
                 nb10, nb11, nb12,
                 nb1, nb2, nb3,
-                sizeof(TIn), sizeof(sycl::ext::oneapi::bfloat16),
                 stream
             );
             break;
-#endif
         case GGML_TYPE_F8_E4M3:
             set_rows_sycl<TIn, TIdx, ggml_fp8_e4m3_t>(
-                src0_d, src1_d, (char *)dst->data,
+                src0_d, src1_d, static_cast<ggml_fp8_e4m3_t *>(dst->data),
                 ne00, ne01, ne02, ne03,
                 ne11, ne12,
                 nb01, nb02, nb03,
                 nb10, nb11, nb12,
                 nb1, nb2, nb3,
-                sizeof(TIn), sizeof(ggml_fp8_e4m3_t),
                 stream
             );
             break;
@@ -576,21 +530,22 @@ void ggml_sycl_op_set_rows(ggml_backend_sycl_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
 
-    GGML_ASSERT(dst->src[0]->type == GGML_TYPE_F32 || dst->src[0]->type == GGML_TYPE_F16);
-    GGML_ASSERT(dst->src[1]->type == GGML_TYPE_I64 || dst->src[1]->type == GGML_TYPE_I32);
+    GGML_ASSERT(src1->type == GGML_TYPE_I64 || src1->type == GGML_TYPE_I32);
 
     // dispatch on the index type (src1) and the source value type (src0)
-    if (src0->type == GGML_TYPE_F16) {
+    const auto run = [&](auto type_in) {
+        using TIn = decltype(type_in);
         if (src1->type == GGML_TYPE_I64) {
-            set_rows_sycl<sycl::half, int64_t>(ctx, src0, src1, dst);
+            set_rows_sycl<TIn, int64_t>(ctx, src0, src1, dst);
         } else {
-            set_rows_sycl<sycl::half, int32_t>(ctx, src0, src1, dst);
+            set_rows_sycl<TIn, int32_t>(ctx, src0, src1, dst);
         }
-    } else {
-        if (src1->type == GGML_TYPE_I64) {
-            set_rows_sycl<float, int64_t>(ctx, src0, src1, dst);
-        } else {
-            set_rows_sycl<float, int32_t>(ctx, src0, src1, dst);
-        }
+    };
+
+    switch (src0->type) {
+        case GGML_TYPE_F32:  run(float{});       break;
+        case GGML_TYPE_F16:  run(sycl::half{});  break;
+        case GGML_TYPE_BF16: run(ggml_bf16_t{}); break;
+        default: GGML_ABORT("unsupported src0 type %s", ggml_type_name(src0->type));
     }
 }
