@@ -1301,13 +1301,15 @@ void llama_model_loader::compile_tensor_buft_overrides() {
     if (tensor_buft_overrides_compiled) {
         return;
     }
-    tensor_buft_overrides_compiled = true;
     if (!tensor_buft_overrides) {
+        tensor_buft_overrides_compiled = true;
         return;
     }
     for (const auto * overrides = tensor_buft_overrides; overrides->pattern != nullptr; ++overrides) {
         tensor_buft_override_regexes.emplace_back(overrides->pattern);
     }
+    // set only on success, so a throwing pattern leaves nothing half-done
+    tensor_buft_overrides_compiled = true;
 }
 
 struct ggml_tensor * llama_model_loader::create_tensor(
@@ -1457,6 +1459,14 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                     !(scale_meta->ne[0] == t_meta->ne[1] && scale_meta->ne[1] == t_meta->ne[2] && scale_meta->ne[2] == 1 && scale_meta->ne[3] == 1)) {
                 throw std::runtime_error(format("weight scale tensor '%s' must be scalar, per expert or per output channel and expert", scale_name.c_str()));
             }
+        }
+
+        if (is_lazy) {
+            // lazy tensors are gathered on the host, so no offload setting applies to them
+            if (is_matmul_weight) {
+                matmul_weight_bufts[tname] = lazy_read::buft();
+            }
+            return lazy_read::buft();
         }
 
         // select the buffer type for this tensor

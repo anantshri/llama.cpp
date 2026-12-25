@@ -200,9 +200,8 @@ struct llama_model_loader {
         size_t operator()(const buft_support_key & k) const;
     };
 
-    typedef std::unordered_map<buft_support_key, bool, buft_support_key_hash> buft_support_cache_t;
+    using buft_support_cache_t = std::unordered_map<buft_support_key, bool, buft_support_key_hash>;
     buft_support_cache_t buft_support_cache;
-
     // device lookups are constant per load, cache them instead of querying per tensor
     ggml_backend_dev_t        cpu_dev      = nullptr;
     ggml_backend_dev_t        host_buf_dev = nullptr;
