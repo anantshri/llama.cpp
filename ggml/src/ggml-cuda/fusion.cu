@@ -2835,7 +2835,7 @@ static int ggml_cuda_try_fuse_situ(ggml_backend_cuda_context * cuda_ctx, ggml_cg
     return n - 1;
 }
 
-static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+static int ggml_cuda_try_fuse_inkling2_ext(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     switch (cgraph->nodes[i]->op) {
         case GGML_OP_CONCAT:
             if (int n = ggml_cuda_try_fuse_short_conv(cuda_ctx, cgraph, i)) {
@@ -2916,7 +2916,7 @@ static int ggml_cuda_try_fuse_rms_norm_gate(ggml_backend_cuda_context * cuda_ctx
 }
 
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
-    if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
+    if (int n = ggml_cuda_try_fuse_inkling2_ext(cuda_ctx, cgraph, i)) {
         return n;
     }
 
