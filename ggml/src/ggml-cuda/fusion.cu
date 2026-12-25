@@ -2700,6 +2700,17 @@ static int ggml_cuda_try_fuse_short_conv(ggml_backend_cuda_context * cuda_ctx, g
     return n - 1;
 }
 
+static bool ggml_cuda_can_bcast_to(const ggml_tensor * src, const ggml_tensor * dst, int first_dim) {
+    for (int d = first_dim; d < GGML_MAX_DIMS; ++d) {
+        if (src->ne[d] != 1 && src->ne[d] != dst->ne[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// [MUL by a per-column weight] -> L2_NORM -> SCALE [-> MUL by a per-channel/sample factor]
+
 static int ggml_cuda_try_fuse_l2_clip(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     const ggml_tensor * node  = cgraph->nodes[i];
     const bool          has_w = node->op == GGML_OP_MUL;
