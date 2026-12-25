@@ -14,7 +14,7 @@ bool ggml_cuda_op_internal(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
 // internal ops that run on side streams next to the nodes after them, per backend context
 struct ggml_cuda_internal_async {
-    cudaStream_t streams[5] = {};
+    cudaStream_t streams[8] = {};   // CUDA_CACHE_FILL_STREAMS copy streams, then book ops, then host calls
     cudaEvent_t  event      = nullptr;
     cudaEvent_t  event_call = nullptr; // the arguments of the last host call are in host memory
 
