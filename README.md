@@ -107,6 +107,105 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [jb55/rotate-bits.h](https://github.com/jb55/rotate-bits.h) - Single-header bit rotation helpers, used by `sha256.c` - MIT License
 - [google/shaderc](https://github.com/google/shaderc) - Shader compilation library, used by Vulkan backend - Apache 2.0 License
 
+# fleet-opt-20261225 — combined fleet performance branch
+
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master `237d04487`
+> (2026-12-24; its tip commit is the fleet's own #32486 merge — the
+> F16-KV/Q8_0 dpas decode arms are now the base) plus the full
+> fleet-opt-20261219 carry replayed (49 of its 50 commits cross as distinct
+> commits; 3 skipped as merged/superseded upstream and 1 silently-missing
+> pick restored), plus the new-cycle picks below. Supersedes
+> fleet-opt-20261219.
+
+## Why this cycle
+
+1. **The 8th fleet PR merged upstream** (#32486, 2026-12-25 00:07 UTC): the
+   dpas F16-KV/Q8_0 decode arms leave the carry manifest and become base.
+2. **The two DGX Sparks are onboarded and serving** (sm_121 GB10, running
+   lc-fleet-20261219): the sm_121 build gate upgrades from container
+   compile-only to on-device build + gates this cycle.
+3. Standing sweep of upstream work for the fleet hardware: 2× Arc B70 Pro
+   (SYCL), RTX 5000 Pro sm_120, 2× DGX Spark sm_121, Metal M4 Max 128 GB /
+   M4 Air 24 GB / M1 mini 8 GB.
+
+## Replayed away as merged/superseded upstream (no action)
+
+- #32486 — merged as the base tip `237d04487`.
+- #34386 (ssm_conv tiling) — merged as `cbaade73f`.
+- #34822 — fully merged (`e3f4539a`); the doc-comment remnant the 1219 pick
+  kept is dropped too.
+- #35154 core (`--cache-type-k-swa` / `--cache-type-v-swa`) — upstream
+  shipped its own implementation (arg.cpp `--cache-type-k-swa`,
+  `llama_memory_params.type_k_swa`); both picks dropped.
+- #35170 (Muse video frame sampling) — merged as `998b40928` (the 1219 pick
+  predates that base by hours).
+
+## Restored (silent drop fix)
+
+- **#34600** — listed as carried in the fleet-opt-20261216 cycle but absent
+  from both published trees (verified in-tree, and not upstream either).
+  Re-picked from the PR head (`e4fb23843`): ggml-cpu MUL_MAT_ID takes all
+  16x16 chunks from the per-expert atomic counter for small batches
+  (hybrid-CPU straggler fix, bit-exact).
+
+## New this cycle
+
+### SYCL (dual Arc B70 Pro, Xe2)
+
+| PR | What it brings |
+| --- | --- |
+| #35447 | F16-KV single-token decode gets its own DPAS kernel at head size 128 (one sub-group per KV split + GQA head bundling, GRF 256). Merged with the fleet's #32486 base: D=128 routes to the new kernel by default; the D=256 tile-kernel arm keeps its experimental `GGML_SYCL_FA_DPAS_F16_KV=1` gate. `fattn_dpas_f16_ok` carries the shape/crossover/alignment gate (B60-measured crossovers at 1024/8192/16384 keys) |
+| #32961 follow-up (`0ceca2175`) | The PR head moved after our carry: q8_1 correction sum built from the quantized values (`ds.y = d * sum(q)`, same fix as CUDA #31247) — fixes the offset term of Q4_0/Q4_1/Q5_1 dot products; the padded-tail zeroing moves from the call-site memsets into the quantize kernel (the fleet memsets are replaced by it; the #34070 `quantize_f` pass-through is kept) |
+| #34070 | Non-contiguous src1 quantize passes the enclosing `quantize_f` through — with reordered weights the MMVQ kernel reads the `quantize_and_reorder_q8_1_soa` layout, not plain q8_1 (`test_mul_mat_strided_b` fails 12/30 cases on a B70 without it) |
+| #35355 | FA mask scan wraps the sequence index for shared masks (long-context multi-request correctness) |
+| #35716 | comm_allreduce zeroes tensors without the COMPUTE flag (dual-B70 tensor-split correctness) |
+
+### CUDA (RTX 5000 Pro sm_120, DGX Spark sm_121)
+
+| PR | What it brings |
+| --- | --- |
+| #34310 | Pipelined quantized MoE MMQ kernel for sm_12x: one block per SM, cp.async weight/q8_1 staging overlaps the MMAs (bitwise-equal to `mul_mat_q`); Q4_K/Q5_K/IQ4_XS experts with 8-47 mean tokens per expert. The 2-stage config is attempted before the regular J-best search; non-Blackwell falls back to the sentinel config (upstream's Pascal HGGC route kept after the nstages route) |
+| #34808 | Fuses the gated RMS norm of GDN layers (Qwen3.6/3.8, Qwen4, Spark-X2.5/2.6, Laguna class) |
+| #35124 | Vectorizes `gated_delta_net` loads/stores (302/148 lines, kernel-local) |
+| #35467 | Fuses RMS_NORM → MUL → ADD → RMS_NORM → MUL chains (Gemma-4-26B norm shape) |
+| #35360 | Preserves the RoPE + SET_ROWS fusion through cache views and reshapes (fusion metadata + scheduler lifetime safety) |
+| #35270 | Attention mask fill: span-based fast path for the common causal shapes, byte-checked fallback loop retained (long-context prefill helper on every host) |
+
+### Metal (M4 Max 128 GB / M4 Air 24 GB / M1 mini 8 GB)
+
+| PR | What it brings |
+| --- | --- |
+| #35819 | `kernel_mul_mm_id_map0` ne20 becomes a function constant (any n_expert_used gets a valid kernel) + shared-memory guard replaces the ne20-instantiation set. **Supersedes megamac's local dispatch-gate patch (0015, `db190d859`) — drop it from host build flows.** Merged with the fleet's #34110 widening: the grouped-kernel dispatch keeps `ne20*ne21 >= 128` beside `ne21 >= 32`, now under the smem guard |
+| #35480 | Row-bounds guard in `kernel_mul_mv_t_t_4_impl` (correctness beside the #25453 16-row family) |
+| #35461 | Zeroes the dst row of a skipped mul_mv_id slot once |
+| #35446 | Fuses FP32 add+scale and sigmoid+mul (kernels + fusion table) |
+| #35779 | F16 source for all SET_ROWS destination types |
+| #35389 | `tensor_set_n` batching: expert uploads batch through `ggml_backend_tensor_set_n` for optimized mma copy paths; set/get source-range fix |
+
+### Deferred this cycle (conflicts, not hand-merged)
+
+- **#34832** (SYCL DPAS decode K/V staging overlap): template shape predates
+  the merged #32486 arms (`bool PIPE` vs `bool F16` slot); the author will
+  rebase onto the new decode arms — take it post-rebase next cycle.
+- **#35740** (DFlash2 inject/draft arenas): scheduler-lifecycle refactor
+  against a moved `llama-context.cpp` (4 interleaved conflicts); PR updated
+  the same day. Revisit once rebased.
+- **#30728** (Metal fa-vec GQA bundling, the fleet's own 9th PR): the
+  kernel's q4 tile indexing was reworked by the carried kv_rows feature
+  (#34806) after the PR forked, and another author's #35490 targets the same
+  kernel. Rebase #30728 onto current master first (it needs the per-op test
+  mapping anyway); the fleet takes it post-merge. The M4-Max-validated
+  kernels stay deployed via megamac's 0009-0014 patch set.
+- #33487 (kv_rows FA on SYCL): sparse-attention only, no fleet model.
+- #35256 (top_k_rows subgroup rank): sparse-attention only.
+- #35201 (IQ4_NL/XS bit-logic decode): no IQ4_NL/XS roster entries.
+- #35383 (mapped host buffer type): buffer-type plumbing without a caller
+  wired to the MoE cache; the fleet pin covers the deepseek case.
+- #35317 (Metal bias+residual mat-vec store fusion): kernel-scale rework of
+  mul_mv.metal, clean-apply-only would be blind.
+
+## Previous cycle (fleet-opt-20261219)
+
 # fleet-opt-20261219 — combined fleet performance branch
 
 > **Fleet deploy branch.** Not stock llama.cpp: upstream master `79513e8fb`
