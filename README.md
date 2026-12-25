@@ -175,7 +175,7 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 
 | PR | What it brings |
 | --- | --- |
-| #35819 | `kernel_mul_mm_id_map0` ne20 becomes a function constant (any n_expert_used gets a valid kernel) + shared-memory guard replaces the ne20-instantiation set. **Supersedes megamac's local dispatch-gate patch (0015, `db190d859`) — drop it from host build flows.** Merged with the fleet's #34110 widening: the grouped-kernel dispatch keeps `ne20*ne21 >= 128` beside `ne21 >= 32`, now under the smem guard |
+| #35819 | `kernel_mul_mm_id_map0` ne20 becomes a function constant (any n_expert_used gets a valid kernel) + shared-memory guard replaces the ne20-instantiation set. **Supersedes the fleet's local M4-Max dispatch-gate patch (0015, `db190d859`) — drop it from host build flows.** Merged with the fleet's #34110 widening: the grouped-kernel dispatch keeps `ne20*ne21 >= 128` beside `ne21 >= 32`, now under the smem guard |
 | #35480 | Row-bounds guard in `kernel_mul_mv_t_t_4_impl` (correctness beside the #25453 16-row family) |
 | #35461 | Zeroes the dst row of a skipped mul_mv_id slot once |
 | #35446 | Fuses FP32 add+scale and sigmoid+mul (kernels + fusion table) |
@@ -195,7 +195,7 @@ survived the fleet rule (hardware-relevant, verifiable here, not superseded):
 | #32835 | SYCL: zero the stack before compiling a oneDNN SDPA partition |
 | #34343 | SYCL: support dim 3 broadcast in mul_mat |
 | #35569 | SYCL: include block_q4_0 in fg_reorder_layout (the fleet's reordered-weight paths) |
-| #35201 | SYCL: decode IQ4_NL/IQ4_XS codes with bit logic (dumbo serves an IQ4_NL engram) |
+| #35201 | SYCL: decode IQ4_NL/IQ4_XS codes with bit logic (a fleet host serves an IQ4_NL engram) |
 | #30477 | CUDA: fix duplicate expert IDs |
 | #34498 | ggml: fix long-context RoPE phase precision (CPU double / CUDA two-float 2pi reduction; tests mapped, 1M-ctx cases added) |
 | #34963 | CUDA: zero padded K/V rows in FlashAttention (kv_rows padding tests mapped) |
