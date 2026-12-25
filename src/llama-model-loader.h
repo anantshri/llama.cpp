@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstring>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -50,11 +51,12 @@ struct llama_model_loader {
 
     // custom comparator to sort weights more nicely by layer
     struct weight_name_comparer {
+        // same result as parsing "blk.%d." with sscanf, without the scanf cost
+        static int parse_blk_layer(const char * name);
+
         bool operator()(const std::string & a, const std::string & b) const {
-            int a_layer = -1;
-            int b_layer = -1;
-            sscanf(a.c_str(), "blk.%d.", &a_layer);
-            sscanf(b.c_str(), "blk.%d.", &b_layer);
+            const int a_layer = parse_blk_layer(a.c_str());
+            const int b_layer = parse_blk_layer(b.c_str());
             if (a_layer != b_layer) {
                 return a_layer < b_layer;
             }
@@ -175,6 +177,40 @@ struct llama_model_loader {
 
     // buffer types of the matmul weights, their scales are placed with them
     std::unordered_map<std::string, ggml_backend_buffer_type_t> matmul_weight_bufts;
+
+    // override patterns compiled once instead of per tensor per pattern
+    std::vector<std::regex> tensor_buft_override_regexes;
+    bool tensor_buft_overrides_compiled = false;
+
+    // memo for weight_buft_supported: identical (op, buft, weight type, shapes) probes
+    // always give the same answer, and shapes repeat across layers
+    struct buft_support_key {
+        ggml_op op;
+        ggml_backend_buffer_type_t buft;
+        int32_t type;
+        int64_t ne[GGML_MAX_DIMS];
+        bool has_scale;
+        int32_t scale_type;
+        int64_t scale_ne[GGML_MAX_DIMS];
+
+        bool operator==(const buft_support_key & other) const;
+    };
+
+    struct buft_support_key_hash {
+        size_t operator()(const buft_support_key & k) const;
+    };
+
+    typedef std::unordered_map<buft_support_key, bool, buft_support_key_hash> buft_support_cache_t;
+    buft_support_cache_t buft_support_cache;
+
+    // device lookups are constant per load, cache them instead of querying per tensor
+    ggml_backend_dev_t        cpu_dev      = nullptr;
+    ggml_backend_dev_t        host_buf_dev = nullptr;
+    ggml_backend_buffer_type_t host_buf_buft = nullptr;
+
+    // compile the tensor buft override patterns, lazily since tensor_buft_overrides
+    // is set in the ctor and read-only afterwards
+    void compile_tensor_buft_overrides();
 
     // track tensors that had to be moved for debugging:
     size_t n_tensors_moved = 0;

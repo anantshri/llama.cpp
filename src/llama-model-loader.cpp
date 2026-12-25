@@ -19,6 +19,27 @@ static const size_t kiB = 1024;
 static const size_t MiB = 1024*kiB;
 static const size_t GiB = 1024*MiB;
 
+int llama_model_loader::weight_name_comparer::parse_blk_layer(const char * name) {
+    if (strncmp(name, "blk.", 4) != 0) {
+        return -1;
+    }
+    const char * p = name + 4;
+    bool neg = false;
+    if (*p == '-' || *p == '+') {
+        neg = *p == '-';
+        p++;
+    }
+    if (*p < '0' || *p > '9') {
+        return -1;
+    }
+    int layer = 0;
+    while (*p >= '0' && *p <= '9') {
+        layer = layer*10 + (*p - '0');
+        p++;
+    }
+    return neg ? -layer : layer;
+}
+
 const char * llama_file_version_name(llama_fver version) {
     switch (version) {
         case GGUF_FILE_VERSION_V1: return "GGUF V1 (support until nov 2023)";
@@ -1167,13 +1188,72 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
     return op_supported;
 }
 
+bool llama_model_loader::buft_support_key::operator==(const buft_support_key & other) const {
+    if (op != other.op || buft != other.buft || type != other.type || has_scale != other.has_scale || scale_type != other.scale_type) {
+        return false;
+    }
+    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
+        if (ne[i] != other.ne[i] || scale_ne[i] != other.scale_ne[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+size_t llama_model_loader::buft_support_key_hash::operator()(const buft_support_key & k) const {
+    size_t h = std::hash<int>()((int) k.op);
+    h ^= std::hash<const void *>()((const void *) k.buft) + 0x9e3779b97f4a7c15ULL + (h<<6) + (h>>2);
+    auto combine = [&h](int64_t v) {
+        h ^= std::hash<int64_t>()(v) + 0x9e3779b97f4a7c15ULL + (h<<6) + (h>>2);
+    };
+    combine(k.type);
+    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
+        combine(k.ne[i]);
+    }
+    combine(k.has_scale ? 1 : 0);
+    combine(k.scale_type);
+    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
+        combine(k.scale_ne[i]);
+    }
+    return h;
+}
+
+static llama_model_loader::buft_support_key buft_support_key_init(ggml_op op, ggml_backend_buffer_type_t buft, const ggml_tensor * w, const ggml_tensor * scale_meta) {
+    llama_model_loader::buft_support_key key;
+    key.op = op;
+    key.buft = buft;
+    key.type = w->type;
+    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
+        key.ne[i] = w->ne[i];
+    }
+    key.has_scale = scale_meta != nullptr;
+    key.scale_type = scale_meta ? scale_meta->type : GGML_TYPE_COUNT;
+    for (int i = 0; i < GGML_MAX_DIMS; ++i) {
+        key.scale_ne[i] = scale_meta ? scale_meta->ne[i] : 0;
+    }
+    return key;
+}
+
 // find the first buffer type in the list that can use the tensor
-static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, const ggml_tensor * scale_meta, ggml_op op, const buft_list_t * buft_list) {
+static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, const ggml_tensor * scale_meta, ggml_op op, const buft_list_t * buft_list, llama_model_loader::buft_support_cache_t & buft_support_cache) {
     GGML_ASSERT(!buft_list->empty());
     for (const auto & cur : *buft_list) {
         ggml_backend_dev_t cur_dev = cur.first;
         ggml_backend_buffer_type_t cur_buft = cur.second;
-        if (weight_buft_supported(hparams, tensor, scale_meta, op, cur_buft, cur_dev)) {
+
+        // the probe answer depends only on the op and the weight/scale types and
+        // shapes, which repeat across layers, so cache it per loader
+        const llama_model_loader::buft_support_key key = buft_support_key_init(op, cur_buft, tensor, scale_meta);
+        const auto it = buft_support_cache.find(key);
+        bool op_supported;
+        if (it != buft_support_cache.end()) {
+            op_supported = it->second;
+        } else {
+            op_supported = weight_buft_supported(hparams, tensor, scale_meta, op, cur_buft, cur_dev);
+            buft_support_cache.emplace(key, op_supported);
+        }
+
+        if (op_supported) {
             return cur_buft;
         }
     }
@@ -1217,6 +1297,19 @@ bool llama_model_loader::lazy_read::add(const std::string & name, const ggml_ten
     return true;
 }
 
+void llama_model_loader::compile_tensor_buft_overrides() {
+    if (tensor_buft_overrides_compiled) {
+        return;
+    }
+    tensor_buft_overrides_compiled = true;
+    if (!tensor_buft_overrides) {
+        return;
+    }
+    for (const auto * overrides = tensor_buft_overrides; overrides->pattern != nullptr; ++overrides) {
+        tensor_buft_override_regexes.emplace_back(overrides->pattern);
+    }
+}
+
 struct ggml_tensor * llama_model_loader::create_tensor(
         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
@@ -1255,12 +1348,12 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         return it->second.get();
     };
 
-    auto buft_for_tensor = [&](ggml_tensor * t_meta) -> ggml_backend_buffer_type_t {
+    auto buft_for_tensor = [&](ggml_tensor * t_meta, const std::string & tname) -> ggml_backend_buffer_type_t {
         if (!t_meta) {
             if (flags & TENSOR_NOT_REQUIRED) {
                 return nullptr;
             }
-            throw std::runtime_error(format("missing tensor '%s'", tn.str().c_str()));
+            throw std::runtime_error(format("missing tensor '%s'", tname.c_str()));
         }
 
         // some models use the token embedding tensor as the output, but since these are used in different layers and with different ops
@@ -1275,13 +1368,13 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         try {
             info = llm_tensor_info_for(tn_tensor);
         } catch (const std::out_of_range & e) {
-            throw std::runtime_error(format("missing tensor info mapping for %s", tn.str().c_str()));
+            throw std::runtime_error(format("missing tensor info mapping for %s", tname.c_str()));
         }
 
         // skip unused tensors
         if (info.op == GGML_OP_NONE || (flags & TENSOR_SKIP)) {
             const size_t nbytes = ggml_nbytes(t_meta);
-            LLAMA_LOG_WARN("model has unused tensor %s (size = %zu bytes) -- ignoring\n", tn.str().c_str(), nbytes);
+            LLAMA_LOG_WARN("model has unused tensor %s (size = %zu bytes) -- ignoring\n", tname.c_str(), nbytes);
 
             size_data -= nbytes;
             n_created++;
@@ -1296,7 +1389,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
         if ((flags & TENSOR_NO_SCALE) && ggml_needs_scale(t_meta->type)) {
             throw std::runtime_error(format("tensor '%s' takes no weight scale, so type %s is not supported; re-convert the model",
-                tn.str().c_str(), ggml_type_name(t_meta->type)));
+                tname.c_str(), ggml_type_name(t_meta->type)));
         }
 
         // the scale is a source of the matmul, so it goes where the weight is
@@ -1330,11 +1423,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // sanity checks
         if (info.layer == LLM_TENSOR_LAYER_INPUT || info.layer == LLM_TENSOR_LAYER_OUTPUT) {
             if (tn.bid != -1) {
-                GGML_ABORT("input/output layer tensor %s used with a layer number", tn.str().c_str());
+                GGML_ABORT("input/output layer tensor %s used with a layer number", tname.c_str());
             }
         } else {
             if (tn.bid == -1) {
-                GGML_ABORT("repeating layer tensor %s used without a layer number", tn.str().c_str());
+                GGML_ABORT("repeating layer tensor %s used without a layer number", tname.c_str());
             }
         }
 
@@ -1353,7 +1446,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
             if (!scale_meta && ggml_needs_scale(t_meta->type)) {
                 throw std::runtime_error(format("tensor '%s' of type %s requires a weight scale, but '%s' is missing; re-convert the model",
-                    tn.str().c_str(), ggml_type_name(t_meta->type), scale_name.c_str()));
+                    tname.c_str(), ggml_type_name(t_meta->type), scale_name.c_str()));
             }
             if (scale_meta && op == GGML_OP_MUL_MAT && !ggml_is_scalar(scale_meta) &&
                     !(ggml_is_vector(scale_meta) && scale_meta->ne[0] == t_meta->ne[1])) {
@@ -1364,13 +1457,6 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                     !(scale_meta->ne[0] == t_meta->ne[1] && scale_meta->ne[1] == t_meta->ne[2] && scale_meta->ne[2] == 1 && scale_meta->ne[3] == 1)) {
                 throw std::runtime_error(format("weight scale tensor '%s' must be scalar, per expert or per output channel and expert", scale_name.c_str()));
             }
-        }
-
-        if (is_lazy) {
-            if (is_matmul_weight) {
-                matmul_weight_bufts[tn.str()] = lazy_read::buft();
-            }
-            return lazy_read::buft();
         }
 
         // select the buffer type for this tensor
@@ -1387,54 +1473,63 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 buft_list = buft_list_layer;
                 break;
             default:
-                GGML_ABORT("invalid layer %d for tensor %s", info.layer, tn.str().c_str());
+                GGML_ABORT("invalid layer %d for tensor %s", info.layer, tname.c_str());
         }
 
         ggml_backend_buffer_type_t buft = nullptr;
 
         // check overrides
         if (tensor_buft_overrides) {
-            std::string tensor_name = tn.str();
-            for (const auto * overrides = tensor_buft_overrides; overrides->pattern != nullptr; ++overrides) {
-                std::regex pattern(overrides->pattern);
-                if (std::regex_search(tensor_name, pattern)) {
-                    if (overrides->buft == ggml_backend_cpu_buffer_type()) {
-                        // when overriding to a CPU buffer, consider the extra buffer types
-                        buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
-                        if (use_mmap) {
-                            static std::once_flag once;
-                            std::call_once(once, [] {
-                                LLAMA_LOG_WARN("llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance\n");
-                            });
-                        }
-                    } else {
-                        buft = overrides->buft;
-                    }
-
-                    LLAMA_LOG_DEBUG("tensor %s (%zu MiB %s) buffer type overridden to %s\n",
-                            tensor_name.c_str(),
-                            ggml_nbytes(t_meta) / 1024 / 1024, ggml_type_name(t_meta->type),
-                            buft ? ggml_backend_buft_name(buft) : "none");
-                    break;
+            compile_tensor_buft_overrides();
+            for (size_t i = 0; i < tensor_buft_override_regexes.size(); ++i) {
+                if (!std::regex_search(tname, tensor_buft_override_regexes[i])) {
+                    continue;
                 }
+                const auto & overrides = tensor_buft_overrides[i];
+                if (overrides.buft == ggml_backend_cpu_buffer_type()) {
+                    // when overriding to a CPU buffer, consider the extra buffer types
+                    buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu, buft_support_cache);
+                    if (use_mmap) {
+                        static std::once_flag once;
+                        std::call_once(once, [] {
+                            LLAMA_LOG_WARN("llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance\n");
+                        });
+                    }
+                } else {
+                    buft = overrides.buft;
+                }
+
+                LLAMA_LOG_DEBUG("tensor %s (%zu MiB %s) buffer type overridden to %s\n",
+                        tname.c_str(),
+                        ggml_nbytes(t_meta) / 1024 / 1024, ggml_type_name(t_meta->type),
+                        buft ? ggml_backend_buft_name(buft) : "none");
+                break;
             }
         }
 
         if (!buft) {
-            buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list);
+            buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list, buft_support_cache);
             if (!buft) {
-                throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", tn.str().c_str()));
+                throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", tname.c_str()));
             }
         }
 
         // avoid using a host buffer when using mmap
         auto * buft_dev = ggml_backend_buft_get_device(buft);
-        if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
-            auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-            if (!cpu_dev) {
-                throw std::runtime_error("no CPU backend found");
+        if (use_mmap && buft_dev) {
+            if (host_buf_dev != buft_dev) {
+                host_buf_buft = ggml_backend_dev_host_buffer_type(buft_dev);
+                host_buf_dev  = buft_dev;
             }
-            buft = ggml_backend_dev_buffer_type(cpu_dev);
+            if (buft == host_buf_buft) {
+                if (!cpu_dev) {
+                    cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+                    if (!cpu_dev) {
+                        throw std::runtime_error("no CPU backend found");
+                    }
+                }
+                buft = ggml_backend_dev_buffer_type(cpu_dev);
+            }
         }
 
         if (buft != buft_list->front().second) {
@@ -1448,7 +1543,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }
 
         if (is_matmul_weight) {
-            matmul_weight_bufts[tn.str()] = buft;
+            matmul_weight_bufts[tname] = buft;
         }
 
         return buft;
@@ -1458,8 +1553,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         if (flags & TENSOR_SKIP_IF_VIRTUAL) {
             return nullptr;
         }
+        const std::string tname = tn.str();
         ggml_type type = GGML_TYPE_F32;
-        const int64_t tid = gguf_find_tensor(metadata, tn.str().c_str());
+        const int64_t tid = gguf_find_tensor(metadata, tname.c_str());
         if (tid != -1) {
             type = gguf_get_tensor_type(metadata, tid);
         }
@@ -1488,25 +1584,27 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
             GGML_ASSERT(t_meta.nb[dim] >= 1);
         }
-        ggml_set_name(&t_meta, tn.str().c_str());
+        ggml_set_name(&t_meta, tname.c_str());
 
-        ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta);
+        ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta, tname);
         GGML_ASSERT(buft != nullptr);
         ggml_context * ctx = ctx_for_buft(buft);
         ggml_tensor * ret = ggml_dup_tensor(ctx, &t_meta);
-        ggml_set_name(ret, tn.str().c_str());
+        ggml_set_name(ret, tname.c_str());
         return ret;
     }
 
-    LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tn.str().c_str());
-    const struct ggml_tensor * cur = check_tensor_dims(tn.str(), ne, !(flags & TENSOR_NOT_REQUIRED), flags & TENSOR_ALLOW_RESHAPE);
+    const std::string tname = tn.str();
+
+    LLAMA_LOG_DEBUG("%s: loading tensor %s\n", __func__, tname.c_str());
+    const struct ggml_tensor * cur = check_tensor_dims(tname, ne, !(flags & TENSOR_NOT_REQUIRED), flags & TENSOR_ALLOW_RESHAPE);
     if (cur == NULL) {
         return NULL;
     }
 
     if (flags & TENSOR_READ_LAZY) {
         // the decision must not depend on the load mode, or the memory-fit pass (no_alloc, no mmap)
-        is_lazy = lazy.add(tn.str(), cur, no_alloc ? nullptr : &require_weight(tn.str().c_str()));
+        is_lazy = lazy.add(tname, cur, no_alloc ? nullptr : &require_weight(tname.c_str()));
     }
 
     ggml_tensor t_meta = *cur;
@@ -1525,7 +1623,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     GGML_ASSERT(ggml_nbytes(&t_meta) == ggml_nbytes(cur));
 
-    ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta);
+    ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta, tname);
     if (buft == nullptr) {
         return nullptr;
     }
@@ -1534,7 +1632,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     // if duplicated, check if the original tensor was allocated in the same buffer type context and avoid creating a new one
     if (flags & TENSOR_DUPLICATED) {
-        ggml_tensor * t = ggml_get_tensor(ctx, tn.str().c_str());
+        ggml_tensor * t = ggml_get_tensor(ctx, tname.c_str());
         if (t) {
             return t;
         }
