@@ -80,14 +80,15 @@ def get_short_name(long_quant_name):
 for filename in glob("*.cu"):
     os.remove(filename)
 
-for type_k, type_v in [(type_kv, type_kv) for type_kv in TYPES_KV_TILE] + TYPES_KV_TILE_ASYMMETRIC:
-    for head_size_kq in HEAD_SIZES_KQ:
-        head_size_v = HEAD_SIZES_V_OVERRIDE.get(head_size_kq, head_size_kq)
-        if (type_k != "GGML_TYPE_F16" or type_v != "GGML_TYPE_F16") and (head_size_kq % 32 != 0 or head_size_v % 32 != 0):
-            continue
-        with open(f"fattn-tile-instance-{get_short_name(type_k)}-{get_short_name(type_v)}-dkq{head_size_kq}-dv{head_size_v}.cu", "w") as f:
-            f.write(SOURCE_FATTN_TILE.format(
-                head_size_kq=head_size_kq, head_size_v=head_size_v, type_k=type_k, type_v=type_v))
+for type_k in TYPES_KV_TILE:
+    for type_v in TYPES_KV_TILE:
+        for head_size_kq in HEAD_SIZES_KQ:
+            head_size_v = HEAD_SIZES_V_OVERRIDE.get(head_size_kq, head_size_kq)
+            if (type_k != "GGML_TYPE_F16" or type_v != "GGML_TYPE_F16") and (head_size_kq % 32 != 0 or head_size_v % 32 != 0):
+                continue
+            with open(f"fattn-tile-instance-{get_short_name(type_k)}-{get_short_name(type_v)}-dkq{head_size_kq}-dv{head_size_v}.cu", "w") as f:
+                f.write(SOURCE_FATTN_TILE.format(
+                    head_size_kq=head_size_kq, head_size_v=head_size_v, type_k=type_k, type_v=type_v))
 
 for type_k in TYPES_KV:
     for type_v in TYPES_KV:
