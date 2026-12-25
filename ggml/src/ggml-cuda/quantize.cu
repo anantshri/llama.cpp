@@ -204,9 +204,10 @@ static __global__ void quantize_q8_1(
         return;
     }
 
-    // clamp d and sum to f16 range to avoid inf from large activations
-    const float d_clamped   = fminf(d, 65504.0f);
-    const float sum_clamped = fminf(fmaxf(sum, -}
+    // clamp ds.y (= d*sum, #31247 semantics) to fp16 range to avoid overflow
+    // when used in Q4_1/Q5_1 dot products (#21652, adapted to the merged form)
+    y[ib].ds = make_half2(d, fminf(65504.0f, fmaxf(-65504.0f, d * sum)));
+}
 
 __device__ __forceinline__ uint8_t compute_e8m0_scale(float amax) {
     if (!(amax > 0.0f)) {
@@ -645,10 +646,58 @@ static __global__ void quantize_mmq_q8_1(
     q.w = roundf(xi.w*d_inv);
     const float d = 1.0f / d_inv;
 
+<<<<<<< HEAD
+    float sum = 0.0f;
+    if (ds_layout != MMQ_Q8_1_DS_LAYOUT_D4) {
+        int sum_q = int(q.x) + int(q.y) + int(q.z) + int(q.w);
+
+        // Calculate sums across vals_per_sum/4 threads.
+#pragma unroll
+        for (int offset = vals_per_sum/8; offset > 0; offset >>= 1) {
+            sum_q += ggml_cuda_shfl_xor(sum_q, offset, WARP_SIZE);
+        }
+
+        sum = d * float(sum_q);
+    }
+
+    // write the block once (normal) or to each of the token's compact rows (scatter)
+    const int nwrite = scatter ? n_expert_used : 1;
+#pragma unroll
+    for (int slot = 0; slot < nwrite; ++slot) {
+        int64_t ib;
+        if constexpr (scatter) {
+            const int64_t i = ids[(int64_t) blockIdx.x * n_expert_used + slot];
+            ib = k_block*ne1 + i;
+        } else {
+            const int64_t ib0 = blockIdx.z*((int64_t)gridDim.x*gridDim.y*blockDim.x/QK8_1); // first block of channel
+            ib = ib0 + k_block*ne1 + blockIdx.x;
+        }
+
+        // Write back 4 int8 values as a single 32 bit value for better memory bandwidth:
+        ggml_cuda_memcpy_1<4>(y[ib].qs + iqs, &q);
+
+        if (iqs % 32 == 0) {
+            if (ds_layout == MMQ_Q8_1_DS_LAYOUT_DS4) {
+                y[ib].ds4[iqs/32] = make_half2(d, sum);
+            } else {
+                y[ib].d4[iqs/32]  = d;
+            }
+        }
+    }
+    GGML_UNUSED(n_expert_used);
+}
+
+// calls launch with x as const float * or const nv_bfloat16 *, the src1 types that the quantize kernels read
+template <typename F>
+static void quantize_launch_typed(const void * x, const ggml_type type_src1, const F & launch) {
+    if (type_src1 == GGML_TYPE_BF16) {
+        launch((const nv_bfloat16 *) x);
+=======
     if (ds_layout == MMQ_Q8_1_DS_LAYOUT_DS4) {
-        // clamp d and sum to f16 range to avoid inf from large activations
-        const float d_clamped   = fminf(d, 65504.0f);
-        const float sum_clamped = fminf(fmaxf(sum, -65504.0f), 65    } else {
+        // clamp sum to fp16 range to avoid overflow when used in Q4_1/Q5_1 dot products
+        y[ib].ds4[iqs/32] = make_half2(d, fminf(65504.0f, fmaxf(-65504.0f, sum)));
+>>>>>>> 48f1d71a5 (Add CUDA overflow protection)
+    } else {
         GGML_ASSERT(type_src1 == GGML_TYPE_F32);
         launch((const float *) x);
     }
