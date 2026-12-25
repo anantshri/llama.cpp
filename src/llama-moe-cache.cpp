@@ -955,13 +955,23 @@ struct moe_cache_pins {
             return 0;
         }
 
-        // pinned pages cannot be evicted, so pin at most half of the RAM and leave 4 GiB free
+        // pinned pages cannot be evicted: by default pin at most half of the RAM and
+        // leave 4 GiB free. LLAMA_MOE_CACHE_PIN_FRACTION overrides the fraction
+        // (0 < f <= 1) for dedicated boxes with RAM to spare
         // on Windows WDDM, CUDA maps every registered range into each initialized GPU against the system-wide shared GPU memory limit (50-80% of RAM)
         size_t ram_free;
         size_t ram_total;
         ggml_backend_dev_memory(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), &ram_free, &ram_total);
         const size_t margin = 4ull*1024*1024*1024;
-        size_t budget       = ram_total/2 > margin ? ram_total/2 - margin : 0;
+        float pin_frac = 0.5f;
+        if (const char * pf = getenv("LLAMA_MOE_CACHE_PIN_FRACTION")) {
+            const float f = strtof(pf, nullptr);
+            if (f > 0.0f && f <= 1.0f) {
+                pin_frac = f;
+            }
+        }
+        const size_t pin_target = (size_t)((double) ram_total * pin_frac);
+        size_t budget       = pin_target > margin ? pin_target - margin : 0;
 #ifdef _WIN32
         size_t n_dev = 0;
         for (const auto & d : model.devices) {
@@ -973,7 +983,25 @@ struct moe_cache_pins {
             budget /= n_dev;
         }
 #endif
-        const size_t rem_free = ram_free > margin ? ram_free - margin : 0;
+        // the device reports MemFree, which excludes the page cache: on a host whose RAM is
+        // full of reclaimable cache for the model files it is always near zero, so nothing would
+        // ever be pinned and every cache-miss upload would be a slow pageable copy. MemAvailable
+        // counts the reclaimable cache, which pinning evicts as needed.
+        size_t ram_avail = ram_free;
+#if defined(__linux__)
+        if (FILE * f = fopen("/proc/meminfo", "r")) {
+            char key[64];
+            long long val = 0;
+            while (fscanf(f, "%63s %lld", key, &val) == 2) {
+                if (strcmp(key, "MemAvailable:") == 0) {
+                    ram_avail = (size_t) val * 1024;
+                    break;
+                }
+            }
+            fclose(f);
+        }
+#endif
+        const size_t rem_free = ram_avail > margin ? ram_avail - margin : 0;
         const size_t rem      = std::min(budget > tab.total_bytes ? budget - tab.total_bytes : 0, rem_free);
 
         // each weight is pinned exactly, because a copy that starts in a pinned range must end in it

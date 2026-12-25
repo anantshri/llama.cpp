@@ -190,8 +190,12 @@ static bool ggml_cuda_register_host_enabled() {
 #if defined(_WIN32) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     const int def = 1;
 #else
-    // pinning the mmap'd model hung or slowed some Linux systems (#6149), and the open kernel modules cannot pin read-only memory
-    const int def = 0;
+    // The only caller is the MoE cache's budgeted pin path (src/llama-moe-cache.cpp),
+    // which pins at most a fraction of the RAM and leaves a margin: with the default
+    // off, every MoE-cache miss upload on Linux was a pageable staged copy. The whole-
+    // model pinning that hung or slowed some systems (#6149) is no longer in the tree,
+    // and read-only registration works on the open kernel modules (driver 615+).
+    const int def = 1;
 #endif
     static const bool enabled = ggml_cuda_env_int("GGML_CUDA_REGISTER_HOST", def) != 0 && !ggml_cuda_pinned_memory_disabled();
     return enabled;
