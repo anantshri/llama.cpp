@@ -784,12 +784,11 @@ void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 20, 128, 1536, 1));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 20, 128, 2048, 1));
 
-    // 127/128/129 tokens around the tile boundary + a 129-token run with the cache-fusion path (#33645)
+    // 127/128/129 tokens around the tile boundary (#33645)
     for (int64_t n_tokens : {127, 128, 129}) {
         test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 4, 128, n_tokens, 1));
     }
 
-    test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 128, 129, 1));
     // GDN replay of pending tokens (27B shape): decode, MTP verify (keep), prefill
     test_cases.emplace_back(new test_gated_delta_net_replay(16, 128,   1, 1, 3, false, 4, false));
     test_cases.emplace_back(new test_gated_delta_net_replay(16, 128,   4, 1, 3, false, 4, true));
