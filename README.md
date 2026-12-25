@@ -201,7 +201,6 @@ survived the fleet rule (hardware-relevant, verifiable here, not superseded):
 | #34963 | CUDA: zero padded K/V rows in FlashAttention (kv_rows padding tests mapped) |
 | #34926 | CUDA: parallelize F32→Q8_0 quantization in SET_ROWS (q8_0 KV entries; tests mapped) |
 | #30792 | CUDA: native q8_0 KV (and f16 K / q8_0 V) in the flash-attn tile kernel |
-| #35006 | CUDA: reuse RMSNorm Q8_1 activations in dense MMQ (merged with the fleet's do_gate carry: 4-field producer_info, format-aware scratch anchor) |
 | #33595 | CUDA: fuse the short conv at prefill (state read in place) + the depth-mix fusion (Inkling 2; scheduler-path tests mapped) |
 | #34367 | CUDA: BF16 kernel for conv_2d_dw (muse vision mmproj) |
 | #33822 | llama: avoid initializing an unused CUDA device during memory fitting (1216 retry, picked from the fix commit) |
