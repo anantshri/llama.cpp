@@ -131,7 +131,9 @@ bool ggml_sycl_flash_attn_ext_dpas_supported(int device, const ggml_tensor * dst
             return false;
         }
     }
-    return !f16 || fattn_dpas_f16_ok(Q, K, V);
+    // both F16 arms were gated above (D=256: env + shape; D=128: fattn_dpas_f16_ok) —
+    // the PR's own final-return gate folds into that block in this merge
+    return true;
 #endif
 }
 
