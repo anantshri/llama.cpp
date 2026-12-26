@@ -1358,6 +1358,79 @@ static void ggml_compute_forward_mul_mat_scale(
     }
 }
 
+// The chunking rule shared by MUL_MAT and MUL_MAT_ID: 16/64 blocks (1024 on
+// s390x for the dense path), re-planned as one chunk per thread when there are
+// fewer than four chunks per thread, or always on NUMA. The two callers differ
+// in two details, kept as flags so the rule lives in exactly one place:
+// pad_rows rounds the per-chunk row counts up to vec_dot_num_rows (dense only),
+// and on s390x only the dense path steps small results up to 1024.
+struct mul_mat_chunks {
+    int64_t nchunk0;
+    int64_t nchunk1;
+    int64_t dr0;
+    int64_t dr1;
+};
+
+static struct mul_mat_chunks mul_mat_plan_chunks(int64_t nr0, int64_t nr1, int nth, bool pad_rows, int64_t vec_dot_num_rows, bool s390x_upscale) {
+    // Now select a reasonable chunk size.
+    int chunk_size = 16;
+
+    // We need to step up the size if it's small
+    if (nr0 == 1 || nr1 == 1) {
+#if defined(__s390x__)
+        chunk_size = s390x_upscale ? 1024 : 64;
+#else
+        UNUSED(s390x_upscale);
+        chunk_size = 64;
+#endif
+    }
+
+    // distribute the work across the inner or outer loop based on which one is larger
+    // The number of chunks in the 0/1 dim.
+    // CEIL(nr0/chunk_size)
+    int64_t nchunk0 = (nr0 + chunk_size - 1) / chunk_size;
+    int64_t nchunk1 = (nr1 + chunk_size - 1) / chunk_size;
+
+    // If the chunking is poor for the number of threads on this setup, scrap the whole plan.  Re-chunk it by thread.
+    //   Also, chunking by thread was measured to have perform better on NUMA systems.  See https://github.com/ggml-org/llama.cpp/pull/6915
+    //   In theory, chunking should be just as useful on NUMA and non NUMA systems, but testing disagreed with that.
+    if (nchunk0 * nchunk1 < nth * 4 || ggml_is_numa()) {
+        // distribute the thread work across the inner or outer loop based on which one is larger
+        nchunk0 = nr0 > nr1 ? nth : 1; // parallelize by src0 rows
+        nchunk1 = nr0 > nr1 ? 1 : nth; // parallelize by src1 rows
+    }
+
+    // The number of elements in each chunk
+    if (pad_rows) {
+        // dot kernels handle vec_dot_num_rows rows at a time, so chunk bounds must not split a kernel group
+        return (struct mul_mat_chunks) { nchunk0, nchunk1,
+            GGML_PAD((nr0 + nchunk0 - 1) / nchunk0, vec_dot_num_rows),
+            GGML_PAD((nr1 + nchunk1 - 1) / nchunk1, vec_dot_num_rows) };
+    }
+    return (struct mul_mat_chunks) { nchunk0, nchunk1, (nr0 + nchunk0 - 1) / nchunk0, (nr1 + nchunk1 - 1) / nchunk1 };
+}
+
+// The (src0 rows x src1 rows) block one chunk is responsible for. Both matmul
+// loops walk their work with exactly this mapping, so it lives here once.
+struct mul_mat_range {
+    int64_t r0_start, r0_end;
+    int64_t r1_start, r1_end;
+};
+
+static struct mul_mat_range mul_mat_chunk_range(const struct mul_mat_chunks plan, int64_t current_chunk, int64_t nr0, int64_t nr1) {
+    const int64_t ith0 = current_chunk % plan.nchunk0;
+    const int64_t ith1 = current_chunk / plan.nchunk0;
+
+    struct mul_mat_range res = {
+        plan.dr0 * ith0,
+        MIN(plan.dr0 * ith0 + plan.dr0, nr0),
+        plan.dr1 * ith1,
+        MIN(plan.dr1 * ith1 + plan.dr1, nr1),
+    };
+
+    return res;
+}
+
 void ggml_compute_forward_mul_mat(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
@@ -1525,49 +1598,22 @@ UseGgmlGemm2:;
     // This is the size of the rest of the dimensions of the result
     const int64_t nr1 = ne1 * ne2 * ne3;
 
-    // Now select a reasonable chunk size.
-    int chunk_size = 16;
-
-    // We need to step up the size if it's small
-    if (nr0 == 1 || nr1 == 1) {
-#if defined(__s390x__)
-        chunk_size = 1024;
-#else
-        chunk_size = 64;
-#endif
-    }
-
-    // distribute the work across the inner or outer loop based on which one is larger
-    // The number of chunks in the 0/1 dim.
-    // CEIL(nr0/chunk_size)
-    int64_t nchunk0 = (nr0 + chunk_size - 1) / chunk_size;
-    int64_t nchunk1 = (nr1 + chunk_size - 1) / chunk_size;
-
-    // If the chunking is poor for the number of threads on this setup, scrap the whole plan.  Re-chunk it by thread.
-    //   Also, chunking by thread was measured to have perform better on NUMA systems.  See https://github.com/ggml-org/llama.cpp/pull/6915
-    //   In theory, chunking should be just as useful on NUMA and non NUMA systems, but testing disagreed with that.
-    if (nchunk0 * nchunk1 < nth * 4 || ggml_is_numa()) {
-        // distribute the thread work across the inner or outer loop based on which one is larger
-        nchunk0 = nr0 > nr1 ? nth : 1; // parallelize by src0 rows
-        nchunk1 = nr0 > nr1 ? 1 : nth; // parallelize by src1 rows
-    }
-
-    // The number of elements in each chunk
-    const int64_t dr0 = GGML_PAD((nr0 + nchunk0 - 1) / nchunk0, vec_dot_num_rows);
-    const int64_t dr1 = GGML_PAD((nr1 + nchunk1 - 1) / nchunk1, vec_dot_num_rows);
+    const struct mul_mat_chunks plan = mul_mat_plan_chunks(nr0, nr1, nth, /*pad_rows=*/true, vec_dot_num_rows, /*s390x_upscale=*/true);
+    const int64_t nchunk0 = plan.nchunk0;
+    const int64_t nchunk1 = plan.nchunk1;
+    const int64_t dr0 = plan.dr0;
+    const int64_t dr1 = plan.dr1;
 
     // The first chunk comes from our thread_id, the rest will get auto-assigned.
     int current_chunk = ith;
 
     while (current_chunk < nchunk0 * nchunk1) {
-        const int64_t ith0 = current_chunk % nchunk0;
-        const int64_t ith1 = current_chunk / nchunk0;
+        const struct mul_mat_range range = mul_mat_chunk_range(plan, current_chunk, nr0, nr1);
 
-        const int64_t ir0_start = dr0 * ith0;
-        const int64_t ir0_end = MIN(ir0_start + dr0, nr0);
-
-        const int64_t ir1_start = dr1 * ith1;
-        const int64_t ir1_end = MIN(ir1_start + dr1, nr1);
+        const int64_t ir0_start = range.r0_start;
+        const int64_t ir0_end = range.r0_end;
+        const int64_t ir1_start = range.r1_start;
+        const int64_t ir1_end = range.r1_end;
 
         // dot kernels can handle 1 row and col at a time, but mmla kernels can process 2 rows and cols
         int64_t num_rows_per_vec_dot = vec_dot_num_rows;
@@ -1879,38 +1925,21 @@ static void ggml_compute_forward_mul_mat_id(
         const int64_t nr0 = ne01;
         const int64_t nr1 = cne1;
 
-        int chunk_size = 16;
-        if (nr0 == 1 || nr1 == 1) {
-            chunk_size = 64;
-        }
-
-        // disable for NUMA
-        const bool disable_chunking = ggml_is_numa();
-
-        int64_t nchunk0 = (nr0 + chunk_size - 1) / chunk_size;
-        int64_t nchunk1 = (nr1 + chunk_size - 1) / chunk_size;
-
-        if (nchunk0 * nchunk1 < nth * 4 || disable_chunking) {
-            nchunk0 = nr0 > nr1 ? nth : 1;
-            nchunk1 = nr0 > nr1 ? 1 : nth;
-        }
-
-        const int64_t dr0 = (nr0 + nchunk0 - 1) / nchunk0;
-        const int64_t dr1 = (nr1 + nchunk1 - 1) / nchunk1;
+        // no row padding here: the dense path pads dr to the vec_dot group size,
+        // the expert path walks rows one by one
+        const struct mul_mat_chunks plan = mul_mat_plan_chunks(nr0, nr1, nth, /*pad_rows=*/false, 1, /*s390x_upscale=*/false);
 
         int current_chunk = ith;
 
         atomic_int * current_chunk_ctr = (atomic_int *)(atomic_current_chunk + cur_a);
 
-        while (current_chunk < nchunk0 * nchunk1) {
-            const int64_t ith0 = current_chunk % nchunk0;
-            const int64_t ith1 = current_chunk / nchunk0;
+        while (current_chunk < plan.nchunk0 * plan.nchunk1) {
+            const struct mul_mat_range range = mul_mat_chunk_range(plan, current_chunk, nr0, nr1);
 
-            const int64_t ir0_start = dr0 * ith0;
-            const int64_t ir0_end = MIN(ir0_start + dr0, nr0);
-
-            const int64_t ir1_start = dr1 * ith1;
-            const int64_t ir1_end = MIN(ir1_start + dr1, nr1);
+            const int64_t ir0_start = range.r0_start;
+            const int64_t ir0_end = range.r0_end;
+            const int64_t ir1_start = range.r1_start;
+            const int64_t ir1_end = range.r1_end;
 
             ggml_compute_forward_mul_mat_id_one_chunk(
                 dst, src0, src1, ids, cur_a,
@@ -1918,7 +1947,7 @@ static void ggml_compute_forward_mul_mat_id(
                 src0_cur, matrix_rows, row_size, src1_cont, wdata
             );
 
-            if (nth >= nchunk0 * nchunk1) {
+            if (nth >= plan.nchunk0 * plan.nchunk1) {
                 break;
             }
 
