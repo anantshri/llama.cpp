@@ -4,6 +4,7 @@
 #include "llama-impl.h"
 
 #include <map>
+#include <unordered_map>
 #include <vector>
 
 static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
@@ -1495,13 +1496,23 @@ const char * llm_arch_name(llm_arch arch) {
 }
 
 llm_arch llm_arch_from_string(const std::string & name) {
-    for (const auto & kv : LLM_ARCH_NAMES) { // NOLINT
-        if (kv.second == name) {
-            return kv.first;
+    // one hash table built from the arch names; a linear scan is up to one
+    // string compare per arch per call, and this runs for every GGUF file opened
+    static const std::unordered_map<std::string, llm_arch> arch_by_name = [] {
+        std::unordered_map<std::string, llm_arch> map;
+        map.reserve(LLM_ARCH_NAMES.size());
+        for (const auto & kv : LLM_ARCH_NAMES) {
+            map.emplace(kv.second, kv.first); // keep the first arch per name
         }
+        return map;
+    }();
+
+    const auto it = arch_by_name.find(name);
+    if (it == arch_by_name.end()) {
+        return LLM_ARCH_UNKNOWN;
     }
 
-    return LLM_ARCH_UNKNOWN;
+    return it->second;
 }
 
 const llm_tensor_info & llm_tensor_info_for(llm_tensor tensor) {
