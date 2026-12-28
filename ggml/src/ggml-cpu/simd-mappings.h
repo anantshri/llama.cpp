@@ -60,8 +60,17 @@ extern "C" {
     }
 #elif defined(__F16C__)
     // Load F16 value assuming it's safe to read 8 bytes (so vcvtph2ps can use m64 operand)
+    // Unlike m128 operands, m64 can be unaligned so it should never fault if used correctly
     static inline float f16c_unsafe(const ggml_fp16_t * x) {
-        return _mm_cvtss_f32(_mm_cvtph_ps(_mm_loadu_si64(x)));
+    #ifdef _MSC_VER
+        // This doesn't work reliably on clang so I chose __asm__
+        const __m128 result = _mm_cvtph_ps(_mm_loadu_si64(x));
+    #else
+        __m128 result;
+        typedef long long __attribute__((__may_alias__)) m64_t;
+        __asm__("vcvtph2ps %1, %0" : "=x"(result) : "m"(*(const m64_t*)x));
+    #endif
+        return _mm_cvtss_f32(result);
     }
     #ifdef _MSC_VER
         #define GGML_CPU_COMPUTE_FP16_TO_FP32(x) _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(x)))
