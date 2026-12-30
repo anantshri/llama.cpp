@@ -201,6 +201,7 @@ static void test_yarn(ggml_type type, int mode, bool truncate, bool forward, boo
     ggml_free(ctx);
 }
 
+<<<<<<< HEAD
 static void test_long_context(int mode, float freq_base, bool yarn) {
     const int n_dims = 128;
     const int32_t positions[] = {65536, 262144, 1048576};
@@ -248,10 +249,35 @@ static void test_long_context(int mode, float freq_base, bool yarn) {
     ggml_tensor * out = is_mrope
         ? ggml_rope_multi(ctx, x, pos, nullptr, n_dims, sections, mode, n_ctx_orig, freq_base, freq_scale, ext_factor, 1.0f, beta_fast, 1.0f)
         : ggml_rope_ext(ctx, x, pos, nullptr, n_dims, mode, n_ctx_orig, freq_base, freq_scale, ext_factor, 1.0f, beta_fast, 1.0f);
+=======
+// freq factors have n_dims/2 elements, use an exact-size allocation so that ASan can catch reads past the end
+static void test_freq_factors(int mode, int n_offs) {
+    const int ne0 = 128;
+    const int n_dims = 64;
+    const int n_pos = 2;
+    int sections[4] = {10, 11, 11, 0};
+    const bool is_mrope = mode & GGML_ROPE_TYPE_MROPE;
+
+    ggml_init_params params = {1024*1024, nullptr, false};
+    ggml_context * ctx = ggml_init(params);
+    ggml_tensor * x   = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, ne0, 2, n_pos);
+    ggml_tensor * pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, is_mrope ? 4*n_pos : n_pos);
+    ggml_tensor * ff  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_dims/2);
+    ggml_set_f32(x, 1.0f);
+    ggml_set_i32(pos, 1);
+    std::vector<float> ff_data(n_dims/2, 1.0f);
+    ff->data = ff_data.data();
+
+    ggml_tensor * out = is_mrope
+        ? ggml_rope_multi(ctx, x, pos, ff, n_dims, sections, mode, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f)
+        : ggml_rope_ext(ctx, x, pos, ff, n_dims, mode, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+    ggml_rope_set_offset(out, n_offs);
+>>>>>>> af855a2b31 (ggml-cpu : fix freq_factors out-of-bounds read in partial RoPE cache init)
 
     ggml_cgraph * graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, out);
     std::vector<uint8_t> work;
+<<<<<<< HEAD
     ggml_graph_compute_helper(work, graph, 2);
 
     float max_error = 0.0f;
@@ -308,6 +334,9 @@ static void test_long_context(int mode, float freq_base, bool yarn) {
     }
     printf("long_ctx mode=%d freq_base=%.0f yarn=%d max_error=%g\n", mode, freq_base, yarn, max_error);
     GGML_ASSERT(max_error < 1e-5f);
+=======
+    ggml_graph_compute_helper(work, graph, 1);
+>>>>>>> af855a2b31 (ggml-cpu : fix freq_factors out-of-bounds read in partial RoPE cache init)
     ggml_free(ctx);
 }
 
@@ -457,10 +486,17 @@ int main(int /*argc*/, const char ** /*argv*/) {
     }
 
     for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX, GGML_ROPE_TYPE_MROPE, GGML_ROPE_TYPE_IMROPE}) {
+<<<<<<< HEAD
         for (float freq_base : {10000.0f, 1000000.0f, 10000000.0f}) {
             test_long_context(mode, freq_base, false);
         }
         test_long_context(mode, 1000000.0f, true);
+=======
+        test_freq_factors(mode, 0);
+        if (mode == GGML_ROPE_TYPE_NORMAL || mode == GGML_ROPE_TYPE_NEOX) {
+            test_freq_factors(mode, 64);
+        }
+>>>>>>> af855a2b31 (ggml-cpu : fix freq_factors out-of-bounds read in partial RoPE cache init)
     }
 
     return 0;
