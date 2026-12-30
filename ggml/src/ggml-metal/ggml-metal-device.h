@@ -161,6 +161,9 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k_mer
 struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_topk_moe          (ggml_metal_library_t lib, int32_t n_expert, int32_t top_k, bool with_norm, int32_t gating, bool pbias);
 struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_moe_reduce        (ggml_metal_library_t lib, int32_t n_expert_used);
 struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_f32_pair          (ggml_metal_library_t lib, bool sigmoid_mul);
+struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cache_assign      (ggml_metal_library_t lib);
+struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cache_book        (ggml_metal_library_t lib);
+struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cache_fill        (ggml_metal_library_t lib);
 struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin               (ggml_metal_library_t lib, const struct ggml_tensor * op, int32_t n_fuse);
 struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one           (ggml_metal_library_t lib, enum ggml_op op);
 struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_l2_norm           (ggml_metal_library_t lib, const struct ggml_tensor * op);
@@ -390,6 +393,12 @@ void   ggml_metal_buffer_clear        (ggml_metal_buffer_t buf, uint8_t value);
 // Metal buffer based on the host memory pointer
 //
 struct ggml_metal_buffer_id ggml_metal_buffer_get_id(ggml_metal_buffer_t buf, const struct ggml_tensor * t);
+
+bool ggml_metal_device_host_register      (ggml_metal_device_t dev, void * ptr, size_t size);
+void ggml_metal_device_host_unregister    (ggml_metal_device_t dev, void * ptr);
+void ggml_metal_device_host_register_buf  (ggml_metal_device_t dev, ggml_metal_buffer_t buf);
+void ggml_metal_device_host_unregister_buf(ggml_metal_device_t dev, ggml_metal_buffer_t buf);
+struct ggml_metal_buffer_id ggml_metal_device_host_get_id(ggml_metal_device_t dev, const void * ptr);
 
 #ifdef __cplusplus
 }
