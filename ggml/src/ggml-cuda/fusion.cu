@@ -3106,8 +3106,6 @@ static int ggml_cuda_try_fuse_shexp_gate(ggml_backend_cuda_context * cuda_ctx, g
     return 3;
 }
 
-
->>>>>>> dc6d4370fb (CUDA: fuse the shared expert gate, the gated delta net output norm and SILU/SCALE around the one-column BF16 mat-vec)
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
@@ -3135,6 +3133,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
 
     if (node->op == GGML_OP_RMS_NORM) {
         if (int n = ggml_cuda_try_fuse_rms_norm_gate(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+    }
+
     if (node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_UNARY) {
         if (int n = ggml_cuda_try_fuse_rms_norm_sigmoid_gate(cuda_ctx, cgraph, i)) {
             return n;
@@ -3149,7 +3151,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
 
     if (node->op == GGML_OP_MUL_MAT || (node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_SILU)) {
         if (int n = ggml_cuda_try_fuse_gemv16(cuda_ctx, cgraph, i)) {
->>>>>>> dc6d4370fb (CUDA: fuse the shared expert gate, the gated delta net output norm and SILU/SCALE around the one-column BF16 mat-vec)
             return n;
         }
     }
