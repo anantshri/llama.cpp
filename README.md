@@ -216,13 +216,17 @@ revert families). Conflict resolutions this cycle:
   sigmoid-mul rows plus the fleet's gated MUL+ADD count.
 - `src/llama-moe-cache.cpp` (#35172 prefill-copy skip): kept whole; the
   guards' helpers (`is_borrowed`, `dev_newer`) survived the #33248 refactor.
-- Two repair commits during the replay (same class as the 1225 fixups):
+- Three repair commits during the replay (same class as the 1225 fixups):
   the #36016 fusion.cu splice initially lost the shared closing lines of
   the rms_norm_gate dispatch (fixed: `fixup: repair the #36016 fusion.cu
-  splice ...`), and the freq_factors pick committed test-rope.cpp with the
-  raw conflict block (fixed: `fixup: resolve test-rope.cpp ...`). Both
-  repairs verified marker-free tree-wide; the final tree carries no
-  conflict markers (the vendor miniaudio hit is upstream ASCII art).
+  splice ...`), the freq_factors pick committed test-rope.cpp with the raw
+  conflict block (fixed: `fixup: resolve test-rope.cpp ...`), and the
+  #34381 pick double-called `init_mappings` (the union kept both the
+  upstream prefetch-aware call and the pick's own; caught by the container
+  context suite — all 158 models failed to load — fixed: `fixup(#34381):
+  single init_mappings ...`). All repairs verified marker-free tree-wide;
+  the final tree carries no conflict markers (the vendor miniaudio hit is
+  upstream ASCII art).
 
 ## New this cycle
 
