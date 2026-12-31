@@ -2854,23 +2854,7 @@ static int ggml_cuda_try_fuse_short_conv(ggml_backend_cuda_context * cuda_ctx, g
     return n - 1;
 }
 
-static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
-    switch (cgraph->nodes[i]->op) {
-        case GGML_OP_CONCAT:
-            if (int n = ggml_cuda_try_fuse_short_conv(cuda_ctx, cgraph, i)) {
-                return n;
-            }
-            if (int n = ggml_cuda_try_fuse_loop_ctrl(cuda_ctx, cgraph, i)) {
-                return n;
-            }
-            return ggml_cuda_try_fuse_depth_mix(cuda_ctx, cgraph, i);
-        case GGML_OP_RMS_NORM:
-            return ggml_cuda_try_fuse_depth_mix(cuda_ctx, cgraph, i);
-        case GGML_OP_MUL:
-        case GGML_OP_L2_NORM:
-            return ggml_cuda_try_fuse_l2_clip(cuda_ctx, cgraph, i);
-        case GGML_OP_SCALE:
-            return ggml_cuda_try_fu// try and fuse nodes and return the number of nodes to skip
+// try and fuse nodes and return the number of nodes to skip
 static bool ggml_cuda_tensors_same_layout(const ggml_tensor * a, const ggml_tensor * b) {
     return a->data == b->data && a->type == b->type && ggml_are_same_shape(a, b) && ggml_are_same_stride(a, b);
 }
