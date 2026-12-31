@@ -1250,6 +1250,8 @@ kernel void kernel_sigmoid_mul_f32(
         float gate = 1.0f / (1.0f + exp(-x[i]));
         out[i] = y[i] * gate;
     }
+}
+
 //
 // MoE expert cache in-graph ops (assign, book, fill)
 //
