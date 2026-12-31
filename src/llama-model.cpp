@@ -2066,7 +2066,6 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         ggml_backend_dev_memory(cpu_dev, &free, &total);
         prefetch = !has_host_exps && (total == 0 || ml.n_bytes - ml.lazy.n_bytes() <= total);
     }
-    ml.init_mappings(prefetch, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     if (params.load_mode == LLAMA_LOAD_MODE_AUTO && ml.use_mmap && split_across_rpc_servers && n_gpu_layers > n_layer_all &&
             !has_tensor_overrides() && !ml.lazy.any() && !ml.no_alloc) {
         size_t free, total;
@@ -2085,7 +2084,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
     LLAMA_LOG_INFO("%s: load_mode = %s\n", __func__, llama_load_mode_name(mode));
 
-    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+    ml.init_mappings(ml.use_mmap ? prefetch : true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 
     // create the backend buffers
