@@ -577,6 +577,8 @@ static int test_q2_0_subnormal(bool verbose) {
                 RESULT_STR[failed], RESULT_STR[scale_failed], q[1], q[0], RESULT_STR[codes_failed], q[scale_size]);
     }
     return failed;
+}
+
 // The IQ2/IQ3 grids have no zero: an exact 0.0f is stored as +-scale*q. If the zeros of a row all get the same sign, their errors add up.
 // RMSE does not depend on the sign and cannot see this.
 static int test_quantize_zero_sign(bool verbose) {
