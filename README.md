@@ -107,6 +107,236 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [jb55/rotate-bits.h](https://github.com/jb55/rotate-bits.h) - Single-header bit rotation helpers, used by `sha256.c` - MIT License
 - [google/shaderc](https://github.com/google/shaderc) - Shader compilation library, used by Vulkan backend - Apache 2.0 License
 
+# fleet-opt-20261231 — combined fleet performance branch
+
+> **Fleet deploy branch.** Not stock llama.cpp: upstream master `4a14631660`
+> (2026-12-30) plus the full fleet-opt-20261225 carry replayed (136 upstream
+> commits since the 1225 base absorbed a large part of the SYCL/CUDA carry —
+> see the replayed-away list), plus the new-cycle picks below. Supersedes
+> fleet-opt-20261225.
+
+## Why this cycle
+
+1. **The biggest upstream-merge window of the fleet era**: 136 commits in 6
+   days, including the merges of several fleet carries (#35447 dpas-F16-KV,
+   #34310 pipelined MoE MMQ, #35253, #31793, #34070, #35569, #35201, #35355,
+   #35716, #35708, the deferred #34832 DPAS K/V staging overlap, #33595's
+   inkling fusion family and the MMVF small-batch experts) — the carry
+   manifest shrinks and those features ride the base from now on.
+2. The 12-28 sweep's headline RPC pick (#35928 rdma_cm guard) merged upstream
+   on 12-29; #36036 (DSV4_HC vector paths) merged on 12-29 too. Both ride the
+   base.
+3. Standing sweep: upstream work for the fleet hardware — 2x Arc B70 Pro
+   (SYCL), RTX 5000 Pro sm_120, 2x DGX Spark sm_121, Metal M4 Max 128 GB /
+   M4 Air 24 GB / M1 mini 8 GB.
+
+## Replayed away as merged/superseded upstream (no action)
+
+- **#35447** (dpas F16-KV decode) — merged as `69018f9521` in the author's
+  reworked form (default-on D=128 decode kernel + decode-ok gate); the fleet
+  carry and its f16kv-gate fixup dropped.
+- **#34310** (pipelined quantized MoE MMQ) — merged as `5f73971935`.
+- **#35253** (SYCL CONCAT row packing) — `b65472f408`.
+- **#31793** (gemma4 contiguous per-layer embeddings) — `54fa06524e`.
+- **#34070** (SYCL strided-src1 quantize layout) — `43c91934ab`.
+- **#35569** (fg_reorder_layout block_q4_0) — `02ee8be7c8`.
+- **#35201** (SYCL IQ4_NL/XS bit-logic decode) — `cda1baf939`.
+- **#35355** (SYCL FA mask scan wrap) — `525dba5653`.
+- **#35716** (comm_allreduce !COMPUTE zeroing) — `b8f8ff2d64`.
+- **#35708** (SOFT_MAX local memory) — carried commit was the upstream commit
+  itself; dropped as duplicate.
+- **#34832** (SYCL DPAS decode K/V staging overlap; deferred last cycle) —
+  merged as `b9ecced53a`; rides the base.
+- **the #33595 inkling fusion family** — upstream merged the short conv
+  (`short_conv_f32<has_dyn,has_res>`), SiTU and BF16 depth-mix in evolved
+  form (vec4 templates, PDL); the fleet squashes and their four repair
+  fixups dropped as superseded.
+- **MMVF float MUL_MAT_ID experts** — upstream merged the series; the
+  carried copy dropped (the follow-up #34889 precision propagation is
+  picked below).
+- **#35928** (rpc rdma_cm guard; 12-28 Tier-1 pick) — merged `8c3666c453`
+  the day after the sweep.
+- **#36036** (DSV4_HC 16-byte vector paths; 12-28 section-C find) — merged
+  `e7cf044795`.
+- **q8_1 clamp family** (#21652) and **#35006** (RMSNorm Q8_1 reuse) — both
+  gate-reverted in the 1225 cycle (net zero); neither side replayed.
+- **#36164** (MMVQ partial-row clamp) — upstream already carries the
+  `ggml_cuda_mmvq_row_offsets` clamp mechanism; the pick dropped.
+- **#36016's base commit** (skinny small-M kernels) — superseded by the
+  merged #36014; only the fusion commits were picked (below).
+
+## Deferred this cycle (conflicts, not hand-merged)
+
+- **#26704** (CUTLASS dense NVFP4 prefill): 20 conflict blocks across 8 CUDA
+  files — the PR predates the merged #34310/#36068/#36014 layouts. Author
+  rebase needed; re-sweep post-rebase. The 12-28 "pick if gate-green"
+  premise is void until it applies.
+- **#30788** (lane-packed small-K NVFP4 MMVQ): PR head sits on the
+  pre-divergence history (no merge base with current master); stale October
+  kernel code against December's NVFP4 rework.
+- **#35948** (2-stage cp.async DKV=512 MMA FA): the fleet's carried #31802
+  fused-KV staging already implements chunk-granular staging for the same
+  kernel (`pipe_K`/`pipe_V`); taking the PR's parallel pipeline would create
+  two competing staging paths in one kernel — the #34310 lesson class.
+- **#33595's decode split of depth_mix across blocks**: upstream's merged
+  kernel gained BF16 templates + PDL + vec4; the split needs re-authoring
+  against that form (reduction-order invariant is subtle).
+- **#34602** (moe-cache dropped-group budget redistribution): upstream's
+  disk-backed host cache refactor (#33248) rewrote the budget model; needs
+  re-authoring against the new model.
+- **#35740** (DFlash2 arenas), **#30728** (Metal fa-vec GQA bundling; #35490
+  actively targets the same kernel), #35256, #35383, #35317: unchanged from
+  the 1225 deferrals.
+- **#36359** (Metal/WebGPU view offsets + BF16 attention accumulation):
+  fresh PR (12-31), no review yet — watch, re-sweep next cycle.
+- **#36337** (CUDA FP32/FP16/BF16 MMQ, ~4.8k lines): monster diff against
+  the fastest-churning MMQ surface of the window; re-sweep when the MMQ
+  family settles. **#35995** (MoE skip not-needed J cols, 13 commits) and
+  **#34719** (fused gate/up MMQ quantized src1) deferred for the same
+  churn reason.
+
+## Carried from 1225 (replay notes)
+
+The replay kept 80 of the 97 replayed commits as distinct commits (17
+dropped by the merged-carry list above, 12 skipped as the two net-zero
+revert families). Conflict resolutions this cycle:
+
+- `fattn-tile.hpp` (large-GRF carry x upstream #35351/#33487 rework): the
+  fleet's `Q->ne[1] >= 32` large-register-file dispatch ported onto
+  upstream's 8-arg `flash_attn_tile` template (`use_large_grf` mechanism is
+  upstream now; only the threshold dispatch carried).
+- `ggml-sycl.cpp` (#33154 strided-src1 quantize): keeps the merged #34070
+  `quantize_f` pass-through; the carried #32961 follow-up's kernel-side
+  padded-tail zeroing applies in quantize.hpp (the stale call-site comment
+  block dropped).
+- `ggml-sycl.cpp` env plumbing (#31993 u4-GEMM x upstream #35259
+  DNN_DETERMINISTIC): both env families registered; SYCL.md table carries
+  both rows.
+- `tests/fusion/MTL.csv` (#35446): union — the PR's muse-glimmer and
+  sigmoid-mul rows plus the fleet's gated MUL+ADD count.
+- `src/llama-moe-cache.cpp` (#35172 prefill-copy skip): kept whole; the
+  guards' helpers (`is_borrowed`, `dev_newer`) survived the #33248 refactor.
+- Two repair commits during the replay (same class as the 1225 fixups):
+  the #36016 fusion.cu splice initially lost the shared closing lines of
+  the rms_norm_gate dispatch (fixed: `fixup: repair the #36016 fusion.cu
+  splice ...`), and the freq_factors pick committed test-rope.cpp with the
+  raw conflict block (fixed: `fixup: resolve test-rope.cpp ...`). Both
+  repairs verified marker-free tree-wide; the final tree carries no
+  conflict markers (the vendor miniaudio hit is upstream ASCII art).
+
+## New this cycle
+
+### RPC / multi-node (the 2x Spark pair path)
+
+| PR | What it brings |
+| --- | --- |
+| #35679 | rpc: buffer type in the supports_op cache key (correctness) |
+| #35331 | rpc: cut subgraph boundary recursion + lockstep FIFO cache; CUDA/Metal/SYCL fusion range checks learn GGML_OP_NONE boundary inputs |
+| #26291 | rpc: parallelize cached tensor hashing during model load (pair boot time) |
+| #34381 | llama: direct I/O for oversized RPC tensor splits (1216 retry — clean this cycle) |
+| #34444 | ggml: concurrent split-weight uploads to RPC endpoints + async backend transfers |
+
+### SYCL (dual Arc B70 Pro, Xe2)
+
+| PR | What it brings |
+| --- | --- |
+| #36043 | fuse the MoE weighted sum (MUL + VIEWs + ADD chain) |
+| #36111 | drop the unnecessary multi-GPU host wait in fattn-onednn |
+| #36094 | do not record oneMKL flash attention into a SYCL graph (fixes issue #36092) |
+| #36321 | un-reorder quantized weights on get_tensor + guard cpy_tensor |
+| #36352 | deterministic tie-break in radix top_k (campaign reproducibility) |
+| #36146 | SET_ROWS with BF16 source (5 commits) |
+| #36144 | SSM_CONV non-contiguous inputs (one-line correctness fix) |
+| #36050 | ESIMD MoE mat-vec coverage: non-reordered weights, MoE-cache views, 13 more types, SWIGLU_CLAMP fuse (gate-first: issue #31068's XMX-ESIMD pp cost is a campaign arm) |
+
+### CUDA (RTX 5000 Pro sm_120, DGX Spark sm_121)
+
+| PR | What it brings |
+| --- | --- |
+| #36354 | faster IQ2/IQ3 mat-vec |
+| #36331 | few-row MMQ for IQ2_XXS/XS/S and IQ3_XXS experts (the merged #35548 family) |
+| #36297 | dedicated MoE MMQ kernel for Q4_K/Q5_K experts, rebased by the author onto post-#34310 master (gate-first: competing-dispatch check in the campaign) |
+| #36265 | sliding window in the fused SSM convolution (inkling-class decode) |
+| #36172 | aligned 32-bit MXFP4 loads in MMVQ/MMQ (4 commits, AMD/HIP riders included) |
+| #36107 | multi-token 4-head MMA lightning_indexer (the 12-26 profile's qwen4 indexer cost) |
+| #36016 | fuse shared-expert gate + GDN gated norm + SILU/SCALE around the one-column BF16 mat-vec (2 commits; base commit superseded by merged #36014) |
+| #36054 | non-contiguous dequantize paths for K/I-quants, MXFP4 and NVFP4 |
+| #34889 | propagate accumulation precision in the MMVF MUL_MAT + ADD fusion (3 commits) |
+| #36079 | q8_0-to-f16 conversion OOB fix |
+| #36325 | avoid F16 overflow of the FA accumulators (fixes issue #35562, long context) |
+| #36134 | clamp pool2d warp window extents (fixes issue #35313; muse vision) |
+
+### Metal (M4 Max 128 GB / M4 Air 24 GB / M1 mini 8 GB)
+
+| PR | What it brings |
+| --- | --- |
+| #36289 | the lookup, fill and book MoE-cache ops inside the metal graph (+#36132 direct-I/O slots, +host_map via MTLSharedEvent) — the MoE cache becomes usable on Metal |
+| #36093 | report unified-memory devices as integrated GPUs (pairs with the merged #36149 auto-fit) |
+| #36336 | leave RAM for the prompt cache when fitting a MoE cache on integrated GPUs |
+| #23440 | avoid per-layer graph splits for the MoE cache (3 commits) |
+| #36070 | copy aligned K/V rows in larger chunks |
+| #36090 | Q4/Q5 dequant precision fix + Q6_K mul_mv/CPY optimization (3 commits) |
+| #35920 | dedicated few-row MMA kernel for Q4_K (rt == 1) |
+| #36320 | online softmax + wider threadgroups for wide SOFT_MAX rows |
+
+### llama / server / ggml-cpu
+
+| PR | What it brings |
+| --- | --- |
+| #36058 | server: defer non-read-only tasks until after decode yields (pairs with the carried #35018 yield) |
+| #36231 | kv-cache: keep SWA cells during prepare() (fixes issue #36199) |
+| #36299 | scheduler reservation after media-embedding batches (sibling of merged #36083) |
+| #36105 | restore KV write heads by stream id in prepare |
+| #35918 | gather the DFlash2 selector top-k on the lm-head device |
+| #36110 | ggml-cpu: fuse chains of F32 ADD nodes (MoE expert sum) |
+| #36193 | ggml-cpu: AVX2 Q4_K 8x8 GEMV + c-pair GEMM |
+| #36130 | ggml-cpu: AVX-512 IQ2_XXS for -cmoe offload (3 commits, f16c_unsafe + IQ2_S riders) |
+| #36285 | freq_factors OOB read fix in partial-RoPE cache init (test ported into the new tests/test-rope.cpp layout) |
+| #36283 | subnormal q2_0 scales |
+| #36225 | balance the sign of exact zeros in IQ2/IQ3 |
+
+## Swept and NOT carried (with reasons)
+
+- **#35316** (SoloSpec speculative): bench candidate, not a proven perf
+  carry; needs its own A/B session against MTP/DFlash2 entries.
+- **#33527** (rpc-server CPU expert cache): meaningful only once the pair
+  recipe moves from the TensorFold engine to llama.cpp TP; revisit with the
+  pair bench (sweep-doc §E).
+- **#26311, #26159** (NVFP4 drafts): stale drafts, unchanged from 12-28.
+- **#34845, #36035, #36277** (M5-class Metal tuning): no M5 in the fleet.
+- **RPC hardening/validation family**, UI/server-features, other backends
+  (vulkan/opencl/hexagon/cann/webgpu/hip/et/hrx), model adds, docs/CI:
+  ride the base.
+- **#35562** (f16 FA accumulator overflow): fix picked (#36325 above);
+  watch the long-context entries in the campaign regardless.
+
+## Issues sweep (fleet watch items, 2026-12-31)
+
+1. **#35599 head-256 smem crash boundary (sm_120)** — standing config rule.
+2. **#31068 XMX-ESIMD MoE pp cost** — now default-ON upstream
+   (`GGML_SYCL_ENABLE_XMX_ESIMD=1` default): the B70-host campaign MUST carry
+   the off arm for the MoE roster.
+3. **#34920** qwen4exp endless "////" under multi-slot -kvu; **#33751**
+   qwen4 greedy depends on batch split — campaign checks for the qwen4
+   entries.
+4. **#27623** qwen3.8 hybrid decode collapse >80k ctx — sparks long-ctx
+   boundary note.
+5. **#35562** f16 FA accumulator overflow — fix picked; long-context CUDA
+   entries verified in the campaign.
+6. **#36199** SWA unified-KV cell loss — fix picked (#36231).
+7. **#36342/#35857** MoE-cache timing side channel — inherent to the cache
+   hit path; noted for the pentest deployments (no upstream fix; document
+   in the config notes if it matters for a target).
+8. **#30944-class deepseek prefix-reuse corruption** — verify prefix-reuse
+   output on the deepseek entries in the A/B (1219/1225 rule, still owed).
+9. **#36092** oneMKL FA graph recording abort — fix picked (#36094).
+10. Standing: #32607 B70 MMQ hang watch, #35476 muse-dflash IMA watch,
+    #31656 dflash hybrid abort watch, #35141 Metal MTP `-ub 256` pin,
+    #34651 Spark arch pin (scripts already pin), #33294 NCCL hang without
+    NVLink (pair is RDMA; note for any PCIe TP experiment).
+
+## Previous cycle (fleet-opt-20261225)
+
 # fleet-opt-20261225 — combined fleet performance branch
 
 > **Fleet deploy branch.** Not stock llama.cpp: upstream master `237d04487`
@@ -175,7 +405,7 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 
 | PR | What it brings |
 | --- | --- |
-| #35819 | `kernel_mul_mm_id_map0` ne20 becomes a function constant (any n_expert_used gets a valid kernel) + shared-memory guard replaces the ne20-instantiation set. **Supersedes megamac's local dispatch-gate patch (0015, `db190d859`) — drop it from host build flows.** Merged with the fleet's #34110 widening: the grouped-kernel dispatch keeps `ne20*ne21 >= 128` beside `ne21 >= 32`, now under the smem guard |
+| #35819 | `kernel_mul_mm_id_map0` ne20 becomes a function constant (any n_expert_used gets a valid kernel) + shared-memory guard replaces the ne20-instantiation set. **Supersedes the fleet's local M4-Max dispatch-gate patch (0015, `db190d859`) — drop it from host build flows.** Merged with the fleet's #34110 widening: the grouped-kernel dispatch keeps `ne20*ne21 >= 128` beside `ne21 >= 32`, now under the smem guard |
 | #35480 | Row-bounds guard in `kernel_mul_mv_t_t_4_impl` (correctness beside the #25453 16-row family) |
 | #35461 | Zeroes the dst row of a skipped mul_mv_id slot once |
 | #35446 | Fuses FP32 add+scale and sigmoid+mul (kernels + fusion table) |
@@ -195,7 +425,7 @@ survived the fleet rule (hardware-relevant, verifiable here, not superseded):
 | #32835 | SYCL: zero the stack before compiling a oneDNN SDPA partition |
 | #34343 | SYCL: support dim 3 broadcast in mul_mat |
 | #35569 | SYCL: include block_q4_0 in fg_reorder_layout (the fleet's reordered-weight paths) |
-| #35201 | SYCL: decode IQ4_NL/IQ4_XS codes with bit logic (dumbo serves an IQ4_NL engram) |
+| #35201 | SYCL: decode IQ4_NL/IQ4_XS codes with bit logic (a fleet host serves an IQ4_NL engram) |
 | #30477 | CUDA: fix duplicate expert IDs |
 | #34498 | ggml: fix long-context RoPE phase precision (CPU double / CUDA two-float 2pi reduction; tests mapped, 1M-ctx cases added) |
 | #34963 | CUDA: zero padded K/V rows in FlashAttention (kv_rows padding tests mapped) |
@@ -254,7 +484,7 @@ Swept and NOT carried (with reasons — the moving-target class dominates):
   (#34806) after the PR forked, and another author's #35490 targets the same
   kernel. Rebase #30728 onto current master first (it needs the per-op test
   mapping anyway); the fleet takes it post-merge. The M4-Max-validated
-  kernels stay deployed via megamac's 0009-0014 patch set.
+  kernels stay deployed via the host-local 0009-0014 patch set.
 - #33487 (kv_rows FA on SYCL): sparse-attention only, no fleet model.
 - #35256 (top_k_rows subgroup rank): sparse-attention only.
 - #35201 (IQ4_NL/XS bit-logic decode): no IQ4_NL/XS roster entries.
