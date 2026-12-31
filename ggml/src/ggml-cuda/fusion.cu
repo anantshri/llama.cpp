@@ -3850,7 +3850,13 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
     for (int i = 0; i < cgraph->n_nodes; ++i) {
         // the Inkling 2 short conv: an alloc dep and scratch memory for every ubatch
         if (cgraph->nodes[i]->op == GGML_OP_CONCAT) {
-            if (const int n = ggml_cuda_try_fuse_short_conv(cuda_ctx, cgraph, i, params))        // Keep the inputs of the fused gate/up/GLU MMQ kernel alive until the GLU so that they cannot alias its output (under op offload the weights are buffer copies).
+            if (const int n = ggml_cuda_try_fuse_short_conv(cuda_ctx, cgraph, i, params)) {
+                i += n;
+                continue;
+            }
+        }
+
+        // Keep the inputs of the fused gate/up/GLU MMQ kernel alive until the GLU so that they cannot alias its output (under op offload the weights are buffer copies).
         // The gate and up outputs are not kept: the fused kernel never writes them, so the GLU output may reuse them in place.
         if (i + 2 < cgraph->n_nodes && cgraph->nodes[i + 2]->op == GGML_OP_GLU) {
             ggml_tensor * glu  = cgraph->nodes[i + 2];
